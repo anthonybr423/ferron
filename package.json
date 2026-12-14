@@ -1,0 +1,20 @@
+{
+  "name": "@anthonydev/ferron",
+  "version": "0.2.2",
+  "description": "Electron-style native desktop applications powered by Rust",
+  "bin": {
+    "ferron": "cli.js"
+  },
+  "files": [
+    "cli.js",
+    "config/",
+    "template/",
+    "banner-dark.png"
+  ],
+  "scripts": {
+    "test": "cargo test --lib --manifest-path config/Cargo.toml"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

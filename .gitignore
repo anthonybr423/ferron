@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+
+# Rust and application builds
+target/
+**/target/
+dist/
+*.exe.WebView2/
+
+# Local CLI test applications
+cli-test/
+ferron-test/
+
+# npm packages and debug output
+*.tgz
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Local secrets and environment files
+.env
+.env.*
+!.env.example
+.npmrc
+
+# Temporary files
+.README.md.github-backup
+*.tmp
+*.bak
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

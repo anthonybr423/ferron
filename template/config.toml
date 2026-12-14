@@ -1,0 +1,18 @@
+name = "App"
+identifier = "dev.app"
+html = "index.html"
+
+[window]
+title = "App"
+width = 1100
+height = 720
+min_width = 760
+min_height = 520
+resizable = true
+maximized = false
+devtools = true
+
+[server]
+host = "127.0.0.1"
+# Set to 0 to automatically choose a free port.
+port = 3000

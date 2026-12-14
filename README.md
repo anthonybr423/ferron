@@ -1,0 +1,356 @@
+<p align="center">
+  <img src="banner-dark.png" alt="Ferron — Build desktop apps the Rust way" width="100%">
+</p>
+
+<p align="center">
+  <strong>THE DESKTOP FRAMEWORK FOR THE RUST ERA</strong><br>
+  <sub>Native windows. Limitless web interfaces. Zero bundled Chromium.</sub>
+</p>
+
+<p align="center">
+  <a href="#quick-start"><strong>Quick Start</strong></a> &nbsp;·&nbsp;
+  <a href="#why-ferron"><strong>Why Ferron</strong></a> &nbsp;·&nbsp;
+  <a href="#application-api"><strong>API</strong></a> &nbsp;·&nbsp;
+  <a href="#distribution"><strong>Distribution</strong></a> &nbsp;·&nbsp;
+  <a href="#development"><strong>Development</strong></a>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/RUST-0B0B0B?style=for-the-badge&labelColor=292929&color=F5F5F5" alt="Rust">
+  <img src="https://img.shields.io/badge/NODE%2018%2B-A0A0A0?style=for-the-badge&labelColor=292929&color=0B0B0B" alt="Node.js 18+">
+  <img src="https://img.shields.io/badge/WINDOWS-292929?style=for-the-badge&labelColor=0B0B0B&color=F5F5F5" alt="Windows">
+</p>
+
+<p align="center">
+  <kbd>RUST NATIVE</kbd>
+  <kbd>WEB FLEXIBLE</kbd>
+  <kbd>DESKTOP READY</kbd>
+</p>
+
+---
+
+Ferron turns a few lines of Rust into a real desktop application. Build your interface with the web technologies you already know, let Rust handle the native runtime, and ship a portable app or installer—without placing Node.js or Chromium inside your product.
+
+> **Early access** — Ferron is under active development. Windows is the currently tested platform.
+
+## Why Ferron
+
+<table>
+  <tr>
+    <td width="50%">
+      <h3>Small by design</h3>
+      <p>Use the operating system WebView instead of shipping an entire browser with every application.</p>
+    </td>
+    <td width="50%">
+      <h3>Familiar by choice</h3>
+      <p>Create windows with an Electron-style Rust API and interfaces with HTML, CSS, and JavaScript.</p>
+    </td>
+  </tr>
+  <tr>
+    <td>
+      <h3>Native at the core</h3>
+      <p>Window management, hosting, lifecycle, and IPC are powered by Rust through <code>tao</code> and <code>wry</code>.</p>
+    </td>
+    <td>
+      <h3>Ready to ship</h3>
+      <p>Generate a portable executable and a Windows installer with shortcuts and uninstall support.</p>
+    </td>
+  </tr>
+</table>
+
+## Your application, distilled
+
+```rust
+use ferron::{BrowserWindow, app};
+
+fn create_window() -> BrowserWindow {
+    let mut win = BrowserWindow::new(800, 600);
+    win.load_file("index.html");
+    win
+}
+
+fn main() {
+    app::when_ready(create_window);
+}
+```
+
+<table>
+  <tr>
+    <th align="left">You write</th>
+    <th align="left">Ferron handles</th>
+  </tr>
+  <tr>
+    <td>Window dimensions</td>
+    <td>Native window and system WebView</td>
+  </tr>
+  <tr>
+    <td>Your HTML entry file</td>
+    <td>Local HTTP server and asset delivery</td>
+  </tr>
+  <tr>
+    <td>Your application logic</td>
+    <td>Lifecycle, IPC, packaging, and installer generation</td>
+  </tr>
+</table>
+
+## Quick start
+
+### 01 — Prepare your environment
+
+- [Node.js 18+](https://nodejs.org/)
+- [Rust and Cargo](https://rustup.rs/)
+- [Microsoft WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) on Windows
+
+WebView2 is already installed on most modern Windows 10 and 11 systems.
+
+### 02 — Create your application
+
+```bash
+mkdir my-app
+cd my-app
+npm init -y
+npm install @anthonydev/ferron --save-dev
+npx ferron init
+```
+
+Prefer defaults without a configuration file?
+
+```bash
+npx ferron init --no-config
+```
+
+### 03 — Open your desktop window
+
+```bash
+npm run dev
+```
+
+Your new project:
+
+```text
+my-app/
+├── config/          # Ferron runtime and packaging tools
+├── main.rs          # Application entry point
+├── index.html       # Your interface
+├── config.toml      # Optional application settings
+├── package.json
+└── node_modules/
+```
+
+You normally edit only **`main.rs`**, **`index.html`**, and **`config.toml`**.
+
+## Application API
+
+### Create a window
+
+```rust
+let win = BrowserWindow::new(800, 600);
+```
+
+The dimensions passed here override those in `config.toml`.
+
+### Load any HTML file
+
+```rust
+win.load_file("index.html");
+```
+
+Use a different interface whenever you need one:
+
+```rust
+win.load_file("interface/home.html");
+```
+
+### Start the runtime
+
+```rust
+app::when_ready(create_window);
+```
+
+Ferron starts the local Rust server, creates the native window and WebView, and manages the application lifecycle.
+
+## Configuration without friction
+
+`config.toml` is **completely optional**. Keep it for control, or delete it and use Ferron's defaults.
+
+```toml
+name = "App"
+identifier = "dev.app"
+html = "index.html"
+
+[window]
+title = "App"
+width = 1100
+height = 720
+min_width = 760
+min_height = 520
+resizable = true
+maximized = false
+devtools = true
+
+[server]
+host = "127.0.0.1"
+port = 3000
+```
+
+> Set `port = 0` to let the operating system select a free port automatically.
+
+## JavaScript meets Rust
+
+Ferron exposes an asynchronous bridge through `window.ferron`.
+
+```js
+const info = await window.ferron.invoke('app.info');
+console.log(info);
+```
+
+```js
+try {
+  const result = await window.ferron.invoke('app.greet', {
+    name: 'Ferron'
+  });
+
+  console.log(result.message);
+} catch (error) {
+  console.error(error.message);
+}
+```
+
+| Native method | Purpose |
+| --- | --- |
+| `app.info` | Application, server, runtime, and platform information |
+| `app.greet` | Example Rust function with parameters |
+| `window.minimize` | Minimize the native window |
+| `window.maximize` | Toggle the maximized state |
+| `window.close` | Close the application |
+
+## Architecture
+
+```text
+┌──────────────────────────────────────────┐
+│       HTML · CSS · Browser JavaScript    │
+└───────────────────┬──────────────────────┘
+                    │
+                    ▼
+┌──────────────────────────────────────────┐
+│             System WebView               │
+└───────────────────┬──────────────────────┘
+                    │ Async IPC
+                    ▼
+┌──────────────────────────────────────────┐
+│           Ferron Rust Runtime            │
+└──────────────┬─────────────────┬─────────┘
+               │                 │
+               ▼                 ▼
+       ┌───────────────┐ ┌──────────────────┐
+       │ Native Window │ │ Local HTTP Server│
+       └───────────────┘ └──────────────────┘
+```
+
+Node.js is used only by the development CLI. **Your packaged application runs without it.**
+
+## CLI
+
+| Command | What it does |
+| --- | --- |
+| `ferron init` | Create a starter project |
+| `ferron init --no-config` | Scaffold without `config.toml` |
+| `ferron dev` | Compile and open your application |
+| `ferron build` | Build the portable app and Windows installer |
+| `ferron test` | Run Rust tests |
+| `ferron --help` | Display command help |
+| `ferron --version` | Display the CLI version |
+
+## Distribution
+
+One command builds your product:
+
+```bash
+npm run build
+```
+
+```text
+dist/
+├── your-app.exe
+├── your-app-setup.exe
+├── index.html
+├── config.toml      # Included only when present
+└── icon.ico
+```
+
+Executable names follow the `name` field in your application's `package.json`.
+
+<table>
+  <tr>
+    <td width="50%">
+      <h3>Portable</h3>
+      <p>Share the complete <code>dist/</code> folder and run the executable directly.</p>
+    </td>
+    <td width="50%">
+      <h3>Installer</h3>
+      <p>Share only the setup executable. It includes application files, shortcuts, and an uninstaller.</p>
+    </td>
+  </tr>
+</table>
+
+End users do **not** need Node.js, npm, Rust, or Cargo. The installer checks for WebView2 and offers its download page when needed.
+
+## Make it yours
+
+Replace the default icon with your own valid, multi-resolution ICO file:
+
+```text
+config/icon.ico
+```
+
+Ferron embeds it into the executable and applies it to the native window and installer.
+
+## Development
+
+Run the framework tests:
+
+```bash
+npm test
+```
+
+Check formatting and lint rules:
+
+```bash
+cargo fmt --manifest-path config/Cargo.toml --check
+cargo clippy --manifest-path config/Cargo.toml --all-targets -- -D warnings
+```
+
+Create a local package:
+
+```bash
+npm pack
+```
+
+Test it in a clean application:
+
+```bash
+mkdir ferron-test
+cd ferron-test
+npm init -y
+npm install ../anthonydev-ferron-0.2.0.tgz --save-dev
+npx ferron init
+npm test
+npm run build
+```
+
+### Repository map
+
+```text
+cli.js              # ferron command implementation
+config/             # Rust runtime, icon, packager, and NSIS tooling
+template/           # Starter files copied into new applications
+banner.png          # Ferron product artwork
+README.md           # Product and development documentation
+```
+
+---
+
+<p align="center">
+  <strong>FERRON</strong><br>
+  <sub>Your interface. Rust's power. One native application.</sub>
+</p>

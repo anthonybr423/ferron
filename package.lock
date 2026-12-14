@@ -1,0 +1,12 @@
+{
+  "name": "@anthonydev/ferron",
+  "version": "0.2.0",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "@anthonydev/ferron",
+      "version": "0.2.0"
+    }
+  }
+}
