@@ -1,7 +1,11 @@
 {
   "name": "@anthonydev/ferron",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Electron-style native desktop applications powered by Rust",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/anthonybr423/ferron.git"
+  },
   "bin": {
     "ferron": "cli.js"
   },

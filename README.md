@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="banner-dark.png" alt="Ferron — Build desktop apps the Rust way" width="100%">
+  <img src="https://raw.githubusercontent.com/anthonybr423/ferron/main/banner-dark.png" alt="Ferron — Build desktop apps the Rust way" width="100%">
 </p>
 
 <p align="center">
