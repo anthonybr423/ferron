@@ -136,6 +136,7 @@ impl Runtime {
         });
         let base_window = self.config.window.clone();
         let security = self.config.security.clone();
+        let identifier = self.config.identifier.clone();
         let server = self.server;
         event_loop.run(move |event, target, control_flow| {
             *control_flow = ControlFlow::Wait;
@@ -226,7 +227,7 @@ impl Runtime {
                             ),
                         }
                     } else if let Some(entry) = windows.get(&id) {
-                        handle_request(entry, &request, &app_info, server.as_ref(), &native)
+                        handle_request(entry, &request, &app_info, server.as_ref(), &identifier, &native)
                     } else {
                         return;
                     };
@@ -251,6 +252,7 @@ fn handle_request(
     request: &IpcRequest,
     app_info: &Value,
     server: Option<&Server>,
+    identifier: &str,
     native: &NativeHandles,
 ) -> IpcResponse {
     let window = &entry.window;
@@ -330,11 +332,15 @@ fn handle_request(
             },
             Err(message) => IpcResponse::failure(id, "invalid_params", message),
         },
-        _ => IpcResponse::failure(
-            id,
-            "method_not_found",
-            format!("Unknown native method: {}", request.method),
-        ),
+        _ => match crate::native::dispatch(identifier, &request.method, params) {
+            Some(Ok(result)) => IpcResponse::success(id, result),
+            Some(Err((code, message))) => IpcResponse::failure(id, code, message),
+            None => IpcResponse::failure(
+                id,
+                "method_not_found",
+                format!("Unknown native method: {}", request.method),
+            ),
+        },
     }
 }
 
