@@ -141,6 +141,17 @@ You normally edit only **`main.rs`**, **`index.html`**, and **`config.toml`**.
 
 ## Application API
 
+### Window options
+
+Windows can be configured with chained setters:
+
+```rust
+let mut win = BrowserWindow::new(800, 600);
+win.title("My app").frame(false).always_on_top(true).center(true);
+```
+
+Available setters: `title`, `position`, `center`, `frame`, `transparent`, `always_on_top`, `fullscreen`, `show`, `skip_taskbar`, `resizable`.
+
 ### Create a window
 
 ```rust
@@ -187,6 +198,15 @@ min_height = 520
 resizable = true
 maximized = false
 devtools = true
+# x = 100              # initial position
+# y = 100
+center = false         # center on screen
+frame = true           # false = borderless window
+transparent = false
+always_on_top = false
+fullscreen = false
+show = true            # false = create hidden
+skip_taskbar = false
 
 [server]
 host = "127.0.0.1"
@@ -222,7 +242,15 @@ try {
 | `app.greet` | Example Rust function with parameters |
 | `window.minimize` | Minimize the native window |
 | `window.maximize` | Toggle the maximized state |
-| `window.close` | Close the application |
+| `window.restore` | Restore from minimized/maximized |
+| `window.isMaximized` | Whether the window is maximized |
+| `window.hide` / `window.show` / `window.focus` | Visibility and focus |
+| `window.setTitle` | `{ title }` |
+| `window.setSize` | `{ width, height }` |
+| `window.center` | Center the window on its monitor |
+| `window.setAlwaysOnTop` | `{ value }` |
+| `window.open` | Open an extra window; accepts any `[window]` option (e.g. `{ width, height, title, frame }`) and returns its id |
+| `window.close` | Close the current window; the app exits when the last window closes |
 | `dialog.openFile` | Open dialog. Params: `title`, `defaultPath`, `filters: [{name, extensions}]`, `multiple`, `directory`. Returns `{canceled, paths}` |
 | `dialog.saveFile` | Save dialog. Params: `title`, `defaultPath`, `defaultName`, `filters`. Returns `{canceled, path}` |
 | `dialog.message` / `dialog.error` | Native message box. Params: `title`, `message` |
