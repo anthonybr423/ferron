@@ -7,13 +7,14 @@ use std::{
 use crate::error::{Error, Result};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct AppConfig {
     pub name: String,
     pub identifier: String,
     pub html: PathBuf,
     pub window: WindowConfig,
     pub server: ServerConfig,
+    pub security: SecurityConfig,
 }
 
 impl Default for AppConfig {
@@ -24,6 +25,7 @@ impl Default for AppConfig {
             html: PathBuf::from("index.html"),
             window: WindowConfig::default(),
             server: ServerConfig::default(),
+            security: SecurityConfig::default(),
         }
     }
 }
@@ -43,7 +45,7 @@ impl AppConfig {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct WindowConfig {
     pub title: Option<String>,
     pub width: u32,
@@ -89,8 +91,11 @@ impl Default for WindowConfig {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ServerConfig {
+    /// The legacy TCP server is disabled by default; files are served through
+    /// the in-process `ferron://` protocol instead.
+    pub enabled: bool,
     pub host: String,
     /// Use port 0 to let the operating system select an available port.
     pub port: u16,
@@ -99,15 +104,79 @@ pub struct ServerConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
+            enabled: false,
             host: "127.0.0.1".into(),
             port: 3000,
         }
     }
 }
 
+pub const DEFAULT_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+
+pub const DEFAULT_METHODS: [&str; 15] = [
+    "app.info",
+    "app.greet",
+    "window.minimize",
+    "window.maximize",
+    "window.restore",
+    "window.isMaximized",
+    "window.hide",
+    "window.show",
+    "window.focus",
+    "window.setAlwaysOnTop",
+    "window.setTitle",
+    "window.setSize",
+    "window.center",
+    "window.open",
+    "window.close",
+];
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SecurityConfig {
+    /// IPC methods the renderer may call; everything else is rejected.
+    pub allowed_methods: Vec<String>,
+    pub csp: String,
+}
+
+impl Default for SecurityConfig {
+    fn default() -> Self {
+        let allowed_methods: Vec<String> =
+            DEFAULT_METHODS.iter().map(|m| m.to_string()).collect();
+        Self {
+            allowed_methods,
+            csp: DEFAULT_CSP.into(),
+        }
+    }
+}
+
+impl SecurityConfig {
+    pub fn is_allowed(&self, method: &str) -> bool {
+        self.allowed_methods.iter().any(|m| m == method)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_fields_are_rejected() {
+        assert!(toml::from_str::<AppConfig>("bogus = 1").is_err());
+        assert!(toml::from_str::<AppConfig>("[window]\nwidht = 1").is_err());
+        assert!(toml::from_str::<AppConfig>("[security]\nallow = []").is_err());
+    }
+
+    #[test]
+    fn allowed_methods_default_and_override() {
+        let config: AppConfig = toml::from_str("").unwrap();
+        assert!(config.security.is_allowed("app.info"));
+        assert!(!config.security.is_allowed("fs.read"));
+        assert!(!config.server.enabled);
+        let config: AppConfig =
+            toml::from_str("[security]\nallowed_methods = [\"app.info\"]").unwrap();
+        assert!(!config.security.is_allowed("window.close"));
+    }
 
     #[test]
     fn html_path_is_relative_to_the_config_file() {

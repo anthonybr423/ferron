@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fs::File, io::BufReader, path::Path};
+use std::{collections::HashMap, fs::File, io::BufReader, path::{Path, PathBuf}};
 
 use serde_json::{Value, json};
 use tao::{
@@ -14,8 +14,13 @@ use crate::{
     ipc::{IpcRequest, IpcResponse},
     menu::{NativeHandles, NativeUi, context_menu_script},
     notification::Notification,
-    server::Server,
+    server::{self, Server},
 };
+
+#[cfg(windows)]
+const START_URL: &str = "http://ferron.localhost/";
+#[cfg(not(windows))]
+const START_URL: &str = "ferron://app/";
 
 /// An IPC request tagged with the window that sent it.
 pub(crate) struct UserEvent {
@@ -31,18 +36,55 @@ struct WindowEntry {
 /// Settings shared by every window created by the runtime.
 #[derive(Clone)]
 struct Web {
-    origin: String,
+    start_url: String,
+    origin: Option<String>,
+    root: PathBuf,
+    html: PathBuf,
+    csp: String,
     context_menu: bool,
+}
+
+fn is_internal_url(url: &str) -> bool {
+    url.starts_with("ferron://app/")
+        || url == "ferron://app"
+        || url.starts_with("http://ferron.localhost/")
+        || url == "http://ferron.localhost"
+}
+
+fn protocol_response(
+    root: &Path,
+    html: &Path,
+    csp: &str,
+    method: &str,
+    uri: &str,
+) -> wry::http::Response<std::borrow::Cow<'static, [u8]>> {
+    let (status, content_type, body) = if method != "GET" && method != "HEAD" {
+        (405, "text/plain", b"Method not allowed".to_vec())
+    } else {
+        let target = uri
+            .split_once("://")
+            .and_then(|(_, rest)| rest.find('/').map(|index| &rest[index..]))
+            .unwrap_or("/");
+        server::load(root, html, target)
+    };
+    wry::http::Response::builder()
+        .status(status)
+        .header("Content-Type", content_type)
+        .header("Cache-Control", "no-cache")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Content-Security-Policy", csp)
+        .body(std::borrow::Cow::Owned(body))
+        .expect("a valid protocol response")
 }
 
 pub struct Runtime {
     config: AppConfig,
-    server: Server,
+    server: Option<Server>,
     native: NativeUi,
 }
 
 impl Runtime {
-    pub fn new(config: AppConfig, server: Server) -> Self {
+    pub fn new(config: AppConfig, server: Option<Server>) -> Self {
         Self {
             config,
             server,
@@ -59,10 +101,19 @@ impl Runtime {
         let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
         let proxy = event_loop.create_proxy();
         let icon = load_icon(&crate::app::icon_path())?;
-        let origin = self.server.origin();
+        let origin = self.server.as_ref().map(Server::origin);
         let default_title = self.config.name.clone();
         let web = Web {
+            start_url: origin.clone().unwrap_or_else(|| START_URL.to_string()),
             origin: origin.clone(),
+            root: self
+                .config
+                .html
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf(),
+            html: self.config.html.clone(),
+            csp: self.config.security.csp.clone(),
             context_menu: self.native.has_context_menu(),
         };
 
@@ -88,6 +139,7 @@ impl Runtime {
             "architecture": std::env::consts::ARCH,
         });
         let base_window = self.config.window.clone();
+        let security = self.config.security.clone();
         let server = self.server;
         event_loop.run(move |event, target, control_flow| {
             *control_flow = ControlFlow::Wait;
@@ -99,7 +151,7 @@ impl Runtime {
                 } => {
                     windows.remove(&window_id);
                     if windows.is_empty() {
-                        server.shutdown();
+                        shutdown(&server);
                         *control_flow = ControlFlow::Exit;
                     }
                 }
@@ -121,10 +173,29 @@ impl Runtime {
                     window: id,
                     request,
                 }) => {
+                    if !security.is_allowed(&request.method) {
+                        if let Some(entry) = windows.get(&id) {
+                            respond(
+                                &entry.webview,
+                                IpcResponse::failure(
+                                    request.id.clone(),
+                                    "permission_denied",
+                                    format!("Method not allowed: {}", request.method),
+                                ),
+                            );
+                        }
+                        return;
+                    }
                     if request.method == "window.close" {
+                        if let Some(entry) = windows.get(&id) {
+                            respond(
+                                &entry.webview,
+                                IpcResponse::success(request.id.clone(), Value::Null),
+                            );
+                        }
                         windows.remove(&id);
                         if windows.is_empty() {
-                            server.shutdown();
+                            shutdown(&server);
                             *control_flow = ControlFlow::Exit;
                         }
                         return;
@@ -148,7 +219,7 @@ impl Runtime {
                             ),
                         }
                     } else if let Some(entry) = windows.get(&id) {
-                        handle_request(entry, &request, &app_info, &server, &native)
+                        handle_request(entry, &request, &app_info, server.as_ref(), &native)
                     } else {
                         return;
                     };
@@ -162,11 +233,17 @@ impl Runtime {
     }
 }
 
+fn shutdown(server: &Option<Server>) {
+    if let Some(server) = server {
+        server.shutdown();
+    }
+}
+
 fn handle_request(
     entry: &WindowEntry,
     request: &IpcRequest,
     app_info: &Value,
-    server: &Server,
+    server: Option<&Server>,
     native: &NativeHandles,
 ) -> IpcResponse {
     let window = &entry.window;
@@ -180,7 +257,7 @@ fn handle_request(
                 id,
                 json!({
                     "message": format!("Hello, {name}! This response came from Rust."),
-                    "server": server.origin(),
+                    "server": server.map(Server::origin),
                     "timestamp": std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|duration| duration.as_secs())
@@ -338,13 +415,25 @@ fn create_window(
 
     let window_id = window.id();
     let proxy = proxy.clone();
-    let navigation_origin = web.origin.clone();
+    let origin = web.origin.clone();
+    let (root, html, csp) = (web.root.clone(), web.html.clone(), web.csp.clone());
     let mut builder = WebViewBuilder::new()
-        .with_url(&web.origin)
+        .with_url(&web.start_url)
         .with_devtools(config.devtools)
         .with_transparent(config.transparent)
         .with_initialization_script(bridge_script())
-        .with_navigation_handler(move |url| url.starts_with(&navigation_origin))
+        .with_custom_protocol("ferron".into(), move |_id, request| {
+            protocol_response(
+                &root,
+                &html,
+                &csp,
+                request.method().as_str(),
+                &request.uri().to_string(),
+            )
+        })
+        .with_navigation_handler(move |url| {
+            is_internal_url(&url) || origin.as_deref().is_some_and(|o| url.starts_with(o))
+        })
         .with_ipc_handler(move |request| {
             match serde_json::from_str::<IpcRequest>(request.body()) {
                 Ok(request) => {
@@ -489,5 +578,34 @@ mod tests {
         assert_eq!(merged.title.as_deref(), Some("Aux"));
         assert_eq!(merged.height, base.height);
         assert!(merge_window_config(&base, &json!({"width": "wide"})).is_err());
+    }
+
+    #[test]
+    fn navigation_is_limited_to_the_app_origin() {
+        assert!(is_internal_url("ferron://app/index.html"));
+        assert!(is_internal_url("http://ferron.localhost/"));
+        assert!(!is_internal_url("http://127.0.0.1:3000/"));
+        assert!(!is_internal_url("https://evil.com/"));
+        assert!(!is_internal_url("ferron://app.evil.com/"));
+    }
+
+    #[test]
+    fn protocol_blocks_traversal_and_sets_csp() {
+        let dir = tempfile::tempdir().unwrap();
+        let html = dir.path().join("index.html");
+        std::fs::write(&html, "ok").unwrap();
+        let ok = protocol_response(
+            dir.path(),
+            &html,
+            "default-src 'self'",
+            "GET",
+            "ferron://app/",
+        );
+        assert_eq!(ok.status(), 200);
+        assert!(ok.headers().contains_key("Content-Security-Policy"));
+        let bad = protocol_response(dir.path(), &html, "x", "GET", "ferron://app/../secret");
+        assert_eq!(bad.status(), 403);
+        let post = protocol_response(dir.path(), &html, "x", "POST", "ferron://app/");
+        assert_eq!(post.status(), 405);
     }
 }

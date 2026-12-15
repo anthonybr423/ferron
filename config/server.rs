@@ -121,8 +121,15 @@ fn handle_connection(stream: TcpStream, html: &Path, root: &Path) {
         return;
     }
 
+    let head = method == "HEAD";
+    let (status, content_type, body) = load(root, html, target);
+    write_response(&mut writer, status, content_type, &body, head);
+}
+
+/// Resolves a request target to `(status, content type, body)`, confined to `root`.
+pub(crate) fn load(root: &Path, html: &Path, target: &str) -> (u16, &'static str, Vec<u8>) {
     let encoded_path = target
-        .split('?')
+        .split(['?', '#'])
         .next()
         .unwrap_or("/")
         .trim_start_matches('/');
@@ -133,49 +140,28 @@ fn handle_connection(stream: TcpStream, html: &Path, root: &Path) {
         match safe_path(root, &decoded) {
             Some(path) if path.is_dir() => path.join("index.html"),
             Some(path) => path,
-            None => {
-                write_response(
-                    &mut writer,
-                    403,
-                    "text/plain",
-                    b"Forbidden",
-                    method == "HEAD",
-                );
-                return;
-            }
+            None => return (403, "text/plain", b"Forbidden".to_vec()),
         }
     };
-
     match fs::read(&path) {
-        Ok(body) => write_response(
-            &mut writer,
-            200,
-            content_type(&path),
-            &body,
-            method == "HEAD",
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => write_response(
-            &mut writer,
-            404,
-            "text/plain",
-            b"File not found",
-            method == "HEAD",
-        ),
-        Err(error) => write_response(
-            &mut writer,
-            500,
-            "text/plain",
-            error.to_string().as_bytes(),
-            method == "HEAD",
-        ),
+        Ok(body) => (200, content_type(&path), body),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            (404, "text/plain", b"File not found".to_vec())
+        }
+        Err(_) => (500, "text/plain", b"Internal error".to_vec()),
     }
 }
 
-fn safe_path(root: &Path, relative: &str) -> Option<PathBuf> {
+pub(crate) fn safe_path(root: &Path, relative: &str) -> Option<PathBuf> {
     let mut result = root.to_path_buf();
     for component in Path::new(relative).components() {
         match component {
-            Component::Normal(part) => result.push(part),
+            Component::Normal(part) => {
+                if part.to_string_lossy().contains(['\\', ':']) {
+                    return None;
+                }
+                result.push(part)
+            }
             Component::CurDir | Component::RootDir => {}
             _ => return None,
         }
@@ -196,6 +182,7 @@ fn content_type(path: &Path) -> &'static str {
         Some("webp") => "image/webp",
         Some("woff") => "font/woff",
         Some("woff2") => "font/woff2",
+        Some("ico") => "image/x-icon",
         _ => "application/octet-stream",
     }
 }
@@ -215,8 +202,9 @@ fn write_response(
         _ => "Internal Server Error",
     };
     let headers = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'\r\nConnection: close\r\n\r\n",
-        body.len()
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: {}\r\nConnection: close\r\n\r\n",
+        body.len(),
+        crate::config::DEFAULT_CSP
     );
     if stream.write_all(headers.as_bytes()).is_ok() && !head {
         let _ = stream.write_all(body);
@@ -230,6 +218,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn load_blocks_traversal_encoded_and_absolute() {
+        let dir = tempfile::tempdir().unwrap();
+        let html = dir.path().join("index.html");
+        fs::write(&html, "x").unwrap();
+        assert_eq!(load(dir.path(), &html, "/").0, 200);
+        assert_eq!(load(dir.path(), &html, "/..%2fsecret").0, 403);
+        assert_eq!(load(dir.path(), &html, "/../secret").0, 403);
+        assert_eq!(load(dir.path(), &html, "/C:/Windows/win.ini").0, 403);
+        assert_eq!(load(dir.path(), &html, "/a\\..\\b").0, 403);
+        assert_eq!(load(dir.path(), &html, "/missing.js").0, 404);
+    }
+
+    #[test]
     fn rejects_parent_directory_traversal() {
         assert!(safe_path(Path::new("public"), "../secret.txt").is_none());
     }
@@ -241,6 +242,7 @@ mod tests {
         fs::write(&html, "<h1>Custom Rust HTML</h1>").unwrap();
         let server = Server::start(
             &ServerConfig {
+                enabled: true,
                 host: "127.0.0.1".into(),
                 port: 0,
             },
