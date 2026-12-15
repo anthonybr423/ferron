@@ -97,6 +97,7 @@ impl Runtime {
         };
 
         let server = self.server;
+        let identifier = self.config.identifier.clone();
         event_loop.run(move |event, _, control_flow| {
             *control_flow = ControlFlow::Wait;
             match event {
@@ -137,11 +138,21 @@ impl Runtime {
                             *control_flow = ControlFlow::Exit;
                             return;
                         }
-                        _ => IpcResponse::failure(
-                            request.id,
-                            "method_not_found",
-                            format!("Unknown native method: {}", request.method),
-                        ),
+                        _ => match crate::native::dispatch(
+                            &identifier,
+                            &request.method,
+                            &request.params,
+                        ) {
+                            Some(Ok(result)) => IpcResponse::success(request.id, result),
+                            Some(Err((code, message))) => {
+                                IpcResponse::failure(request.id, code, message)
+                            }
+                            None => IpcResponse::failure(
+                                request.id,
+                                "method_not_found",
+                                format!("Unknown native method: {}", request.method),
+                            ),
+                        },
                     };
                     respond(&webview, response);
                 }

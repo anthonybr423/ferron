@@ -223,6 +223,16 @@ try {
 | `window.minimize` | Minimize the native window |
 | `window.maximize` | Toggle the maximized state |
 | `window.close` | Close the application |
+| `dialog.openFile` | Open dialog. Params: `title`, `defaultPath`, `filters: [{name, extensions}]`, `multiple`, `directory`. Returns `{canceled, paths}` |
+| `dialog.saveFile` | Save dialog. Params: `title`, `defaultPath`, `defaultName`, `filters`. Returns `{canceled, path}` |
+| `dialog.message` / `dialog.error` | Native message box. Params: `title`, `message` |
+| `shell.openExternal` | Open a URL in the default app. Only `http`, `https` and `mailto` are accepted |
+| `shell.openPath` | Open an existing absolute path (executable file types are refused) |
+| `shell.showItemInFolder` | Reveal an existing absolute path in the file manager |
+| `app.getPath` | Param `name`: `userData`, `documents`, `temp`, `appData`, `home` or `downloads` (`userData` is derived from `identifier`) |
+| `clipboard.readText` / `clipboard.writeText` | Read the clipboard text, or write `{ text }` |
+
+All native parameters are validated in Rust, and no shell command line is ever built from renderer input.
 
 ## Architecture
 
