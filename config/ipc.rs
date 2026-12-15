@@ -32,7 +32,10 @@ pub(crate) fn dispatch(request: &IpcRequest) -> Option<IpcResponse> {
 
 /// Events delivered to the native event loop.
 pub(crate) enum UiEvent {
-    Request(IpcRequest),
+    Request {
+        window: tao::window::WindowId,
+        request: IpcRequest,
+    },
     Emit { event: String, payload: Value },
 }
 
