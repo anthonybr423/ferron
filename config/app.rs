@@ -44,7 +44,9 @@ pub fn when_ready(create_window: impl FnOnce() -> BrowserWindow) {
         .unwrap_or_else(|error| panic!("{error}"));
     println!("Rust server running at {}", server.origin());
     println!("Serving HTML from {}", window.config.html.display());
-    if let Err(error) = Runtime::new(window.config, server).run() {
+    if let Err(error) = Runtime::new(window.config, server)
+        .with_native(window.native)
+        .run() {
         eprintln!("{error}");
         std::process::exit(1);
     }

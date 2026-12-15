@@ -12,6 +12,8 @@ use wry::{WebView, WebViewBuilder};
 use crate::{
     config::{AppConfig, WindowConfig},
     ipc::{IpcRequest, IpcResponse, UiEvent, dispatch, emit_script},
+    menu::{NativeHandles, NativeUi, context_menu_script},
+    notification::Notification,
     server::Server,
 };
 
@@ -20,14 +22,31 @@ struct WindowEntry {
     webview: WebView,
 }
 
+/// Settings shared by every window created by the runtime.
+#[derive(Clone)]
+struct Web {
+    origin: String,
+    context_menu: bool,
+}
+
 pub struct Runtime {
     config: AppConfig,
     server: Server,
+    native: NativeUi,
 }
 
 impl Runtime {
     pub fn new(config: AppConfig, server: Server) -> Self {
-        Self { config, server }
+        Self {
+            config,
+            server,
+            native: NativeUi::default(),
+        }
+    }
+
+    pub(crate) fn with_native(mut self, native: NativeUi) -> Self {
+        self.native = native;
+        self
     }
 
     pub fn run(self) -> crate::error::Result<()> {
@@ -37,6 +56,10 @@ impl Runtime {
         let icon = load_icon(&crate::app::icon_path())?;
         let origin = self.server.origin();
         let default_title = self.config.name.clone();
+        let web = Web {
+            origin: origin.clone(),
+            context_menu: self.native.has_context_menu(),
+        };
 
         let mut windows: HashMap<WindowId, WindowEntry> = HashMap::new();
         let first = create_window(
@@ -45,8 +68,9 @@ impl Runtime {
             &icon,
             &self.config.window,
             &default_title,
-            &origin,
+            &web,
         )?;
+        let native = self.native.install(&first.window, &proxy)?;
         windows.insert(first.window.id(), first);
 
         let app_info = json!({
@@ -79,6 +103,24 @@ impl Runtime {
                         let _ = entry.webview.evaluate_script(&emit_script(&event, &payload));
                     }
                 }
+                Event::UserEvent(UiEvent::Request { request, .. })
+                    if request.method == "native.menu" =>
+                {
+                    let id = request.params["id"].as_str().unwrap_or_default();
+                    native.dispatch_menu(id);
+                    for entry in windows.values() {
+                        emit(&entry.webview, "ferron:menu", &request.params);
+                    }
+                }
+                Event::UserEvent(UiEvent::Request { request, .. })
+                    if request.method == "native.tray" =>
+                {
+                    let kind = request.params["event"].as_str().unwrap_or_default();
+                    native.dispatch_tray(kind);
+                    for entry in windows.values() {
+                        emit(&entry.webview, "ferron:tray", &request.params);
+                    }
+                }
                 Event::UserEvent(UiEvent::Request { window: id, request }) => {
                     if let Some(response) = dispatch(&request) {
                         if let Some(entry) = windows.get(&id) {
@@ -97,7 +139,7 @@ impl Runtime {
                     let response = if request.method == "window.open" {
                         match merge_window_config(&base_window, &request.params).and_then(
                             |config| {
-                                create_window(target, &proxy, &icon, &config, &default_title, &origin)
+                                create_window(target, &proxy, &icon, &config, &default_title, &web)
                                     .map_err(|error| error.to_string())
                             },
                         ) {
@@ -113,7 +155,7 @@ impl Runtime {
                             ),
                         }
                     } else if let Some(entry) = windows.get(&id) {
-                        handle_request(entry, &request, &app_info, &server)
+                        handle_request(entry, &request, &app_info, &server, &native)
                     } else {
                         return;
                     };
@@ -132,6 +174,7 @@ fn handle_request(
     request: &IpcRequest,
     app_info: &Value,
     server: &Server,
+    native: &NativeHandles,
 ) -> IpcResponse {
     let window = &entry.window;
     let id = request.id.clone();
@@ -200,6 +243,16 @@ fn handle_request(
             center_window(window);
             IpcResponse::success(id, Value::Null)
         }
+        "menu.context" => IpcResponse::success(id, json!(native.show_context_menu(window))),
+        "notification.show" => match Notification::from_params(params) {
+            Ok(notification) => match notification.show() {
+                Ok(()) => IpcResponse::success(id, Value::Null),
+                Err(error) => {
+                    IpcResponse::failure(id, "notification_failed", error.to_string())
+                }
+            },
+            Err(message) => IpcResponse::failure(id, "invalid_params", message),
+        },
         _ => IpcResponse::failure(
             id,
             "method_not_found",
@@ -248,7 +301,7 @@ fn create_window(
     icon: &Icon,
     config: &WindowConfig,
     default_title: &str,
-    origin: &str,
+    web: &Web,
 ) -> crate::error::Result<WindowEntry> {
     let mut window_builder = WindowBuilder::new()
         .with_window_icon(Some(icon.clone()))
@@ -292,9 +345,9 @@ fn create_window(
 
     let window_id = window.id();
     let proxy = proxy.clone();
-    let navigation_origin = origin.to_string();
-    let builder = WebViewBuilder::new()
-        .with_url(origin)
+    let navigation_origin = web.origin.clone();
+    let mut builder = WebViewBuilder::new()
+        .with_url(&web.origin)
         .with_devtools(config.devtools)
         .with_transparent(config.transparent)
         .with_initialization_script(bridge_script())
@@ -310,6 +363,9 @@ fn create_window(
                 Err(error) => eprintln!("Invalid renderer IPC request: {error}"),
             }
         });
+    if web.context_menu {
+        builder = builder.with_initialization_script(context_menu_script());
+    }
 
     #[cfg(any(
         target_os = "windows",
@@ -331,6 +387,13 @@ fn create_window(
         builder.build_gtk(vbox)?
     };
     Ok(WindowEntry { window, webview })
+}
+
+fn emit(webview: &WebView, name: &str, detail: &Value) {
+    let _ = webview.evaluate_script(&format!(
+        "window.dispatchEvent(new CustomEvent({}, {{ detail: {detail} }}));",
+        serde_json::to_string(name).unwrap_or_default()
+    ));
 }
 
 fn load_icon(path: &Path) -> crate::error::Result<Icon> {
