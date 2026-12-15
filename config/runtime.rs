@@ -12,17 +12,29 @@ use wry::WebViewBuilder;
 use crate::{
     config::AppConfig,
     ipc::{IpcRequest, IpcResponse},
+    menu::{NativeUi, context_menu_script},
+    notification::Notification,
     server::Server,
 };
 
 pub struct Runtime {
     config: AppConfig,
     server: Server,
+    native: NativeUi,
 }
 
 impl Runtime {
     pub fn new(config: AppConfig, server: Server) -> Self {
-        Self { config, server }
+        Self {
+            config,
+            server,
+            native: NativeUi::default(),
+        }
+    }
+
+    pub(crate) fn with_native(mut self, native: NativeUi) -> Self {
+        self.native = native;
+        self
     }
 
     pub fn run(self) -> crate::error::Result<()> {
@@ -51,6 +63,12 @@ impl Runtime {
             .build(&event_loop)
             .map_err(|error| crate::error::Error::Window(error.to_string()))?;
 
+        let native = self.native.install(&window, &proxy)?;
+        let context_script = if self.native.has_context_menu() {
+            context_menu_script()
+        } else {
+            ""
+        };
         let app_info = json!({
             "name": self.config.name,
             "identifier": self.config.identifier,
@@ -66,6 +84,7 @@ impl Runtime {
             .with_url(&origin)
             .with_devtools(self.config.window.devtools)
             .with_initialization_script(bridge_script())
+            .with_initialization_script(context_script)
             .with_navigation_handler(move |url| url.starts_with(&navigation_origin))
             .with_ipc_handler(move |request| {
                 match serde_json::from_str::<IpcRequest>(request.body()) {
@@ -107,6 +126,16 @@ impl Runtime {
                     server.shutdown();
                     *control_flow = ControlFlow::Exit;
                 }
+                Event::UserEvent(request) if request.method == "native.menu" => {
+                    let id = request.params["id"].as_str().unwrap_or_default();
+                    native.dispatch_menu(id);
+                    emit(&webview, "ferron:menu", &request.params);
+                }
+                Event::UserEvent(request) if request.method == "native.tray" => {
+                    let kind = request.params["event"].as_str().unwrap_or_default();
+                    native.dispatch_tray(kind);
+                    emit(&webview, "ferron:tray", &request.params);
+                }
                 Event::UserEvent(request) => {
                     let response = match request.method.as_str() {
                         "app.info" => IpcResponse::success(request.id, app_info.clone()),
@@ -132,6 +161,22 @@ impl Runtime {
                             window.set_maximized(!window.is_maximized());
                             IpcResponse::success(request.id, json!(window.is_maximized()))
                         }
+                        "menu.context" => {
+                            IpcResponse::success(request.id, json!(native.show_context_menu(&window)))
+                        }
+                        "notification.show" => match Notification::from_params(&request.params) {
+                            Ok(notification) => match notification.show() {
+                                Ok(()) => IpcResponse::success(request.id, Value::Null),
+                                Err(error) => IpcResponse::failure(
+                                    request.id,
+                                    "notification_failed",
+                                    error.to_string(),
+                                ),
+                            },
+                            Err(message) => {
+                                IpcResponse::failure(request.id, "invalid_params", message)
+                            }
+                        },
                         "window.close" => {
                             server.shutdown();
                             *control_flow = ControlFlow::Exit;
@@ -179,6 +224,13 @@ fn load_icon(path: &Path) -> crate::error::Result<Icon> {
             source,
         }
     })
+}
+
+fn emit(webview: &wry::WebView, name: &str, detail: &Value) {
+    let _ = webview.evaluate_script(&format!(
+        "window.dispatchEvent(new CustomEvent({}, {{ detail: {detail} }}));",
+        serde_json::to_string(name).unwrap_or_default()
+    ));
 }
 
 fn respond(webview: &wry::WebView, response: IpcResponse) {
