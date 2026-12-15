@@ -25,6 +25,12 @@ pub enum Error {
     Window(String),
     #[error("could not create the webview: {0}")]
     WebView(#[from] wry::Error),
+    #[error("menu error: {0}")]
+    Menu(String),
+    #[error("tray error: {0}")]
+    Tray(String),
+    #[error("notification error: {0}")]
+    Notification(String),
     #[error("could not serialize an IPC message: {0}")]
     Serialization(#[from] serde_json::Error),
 }
