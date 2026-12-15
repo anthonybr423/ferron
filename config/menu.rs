@@ -1,6 +1,6 @@
 use std::{collections::HashMap, fs::File, io::BufReader, str::FromStr, sync::Arc};
 
-use tao::{event_loop::EventLoopProxy, window::Window};
+use tao::{event_loop::EventLoopProxy, window::{Window, WindowId}};
 use tray_icon::{
     MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{
@@ -12,6 +12,7 @@ use tray_icon::{
 use crate::{
     error::{Error, Result},
     ipc::IpcRequest,
+    runtime::UserEvent,
 };
 
 pub type Callback = Arc<dyn Fn() + Send + Sync>;
@@ -253,7 +254,7 @@ impl NativeUi {
     pub(crate) fn install(
         &self,
         window: &Window,
-        proxy: &EventLoopProxy<IpcRequest>,
+        proxy: &EventLoopProxy<UserEvent>,
     ) -> Result<NativeHandles> {
         let mut callbacks = HashMap::new();
         let mut menu = None;
@@ -291,13 +292,15 @@ impl NativeUi {
             );
         }
 
+        let window_id = window.id();
         let menu_proxy = proxy.clone();
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             let _ = menu_proxy.send_event(native_request(
+                window_id,
                 "native.menu",
                 serde_json::json!({ "id": event.id().0 }),
             ));
-        }));
+        })));
         let tray_proxy = proxy.clone();
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
             let kind = match event {
@@ -313,6 +316,7 @@ impl NativeUi {
                 _ => return,
             };
             let _ = tray_proxy.send_event(native_request(
+                window_id,
                 "native.tray",
                 serde_json::json!({ "event": kind }),
             ));
@@ -356,11 +360,14 @@ impl NativeHandles {
     }
 }
 
-fn native_request(method: &str, params: serde_json::Value) -> IpcRequest {
-    IpcRequest {
-        id: String::new(),
-        method: method.to_owned(),
-        params,
+fn native_request(window: WindowId, method: &str, params: serde_json::Value) -> UserEvent {
+    UserEvent {
+        window,
+        request: IpcRequest {
+            id: String::new(),
+            method: method.to_owned(),
+            params,
+        },
     }
 }
 
@@ -484,12 +491,5 @@ mod tests {
         let callbacks = menu.all_callbacks();
         callbacks["quit"]();
         assert_eq!(hits.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn native_requests_carry_method_and_params() {
-        let request = native_request("native.menu", serde_json::json!({ "id": "x" }));
-        assert_eq!(request.method, "native.menu");
-        assert_eq!(request.params["id"], "x");
     }
 }

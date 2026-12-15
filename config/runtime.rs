@@ -1,21 +1,39 @@
-use std::{fs::File, io::BufReader, path::Path};
+use std::{collections::HashMap, fs::File, io::BufReader, path::Path};
 
 use serde_json::{Value, json};
 use tao::{
-    dpi::{LogicalSize, Size},
+    dpi::{LogicalPosition, LogicalSize, Size},
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder},
-    window::{Icon, WindowBuilder},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
+    window::{Icon, Window, WindowBuilder, WindowId},
 };
-use wry::WebViewBuilder;
+use wry::{WebView, WebViewBuilder};
 
 use crate::{
-    config::AppConfig,
+    config::{AppConfig, WindowConfig},
     ipc::{IpcRequest, IpcResponse},
-    menu::{NativeUi, context_menu_script},
+    menu::{NativeHandles, NativeUi, context_menu_script},
     notification::Notification,
     server::Server,
 };
+
+/// An IPC request tagged with the window that sent it.
+pub(crate) struct UserEvent {
+    pub(crate) window: WindowId,
+    pub(crate) request: IpcRequest,
+}
+
+struct WindowEntry {
+    window: Window,
+    webview: WebView,
+}
+
+/// Settings shared by every window created by the runtime.
+#[derive(Clone)]
+struct Web {
+    origin: String,
+    context_menu: bool,
+}
 
 pub struct Runtime {
     config: AppConfig,
@@ -38,162 +56,337 @@ impl Runtime {
     }
 
     pub fn run(self) -> crate::error::Result<()> {
-        let event_loop = EventLoopBuilder::<IpcRequest>::with_user_event().build();
+        let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
         let proxy = event_loop.create_proxy();
         let icon = load_icon(&crate::app::icon_path())?;
-        let window_config = &self.config.window;
-        let mut window_builder = WindowBuilder::new()
-            .with_window_icon(Some(icon))
-            .with_title(
-                window_config
-                    .title
-                    .clone()
-                    .unwrap_or_else(|| self.config.name.clone()),
-            )
-            .with_inner_size(LogicalSize::new(window_config.width, window_config.height))
-            .with_resizable(window_config.resizable)
-            .with_maximized(window_config.maximized);
-        if let (Some(width), Some(height)) = (window_config.min_width, window_config.min_height) {
-            window_builder = window_builder.with_min_inner_size(Size::Logical(LogicalSize::new(
-                f64::from(width),
-                f64::from(height),
-            )));
-        }
-        let window = window_builder
-            .build(&event_loop)
-            .map_err(|error| crate::error::Error::Window(error.to_string()))?;
-
-        let native = self.native.install(&window, &proxy)?;
-        let context_script = if self.native.has_context_menu() {
-            context_menu_script()
-        } else {
-            ""
+        let origin = self.server.origin();
+        let default_title = self.config.name.clone();
+        let web = Web {
+            origin: origin.clone(),
+            context_menu: self.native.has_context_menu(),
         };
+
+        let mut windows: HashMap<WindowId, WindowEntry> = HashMap::new();
+        let first = create_window(
+            &event_loop,
+            &proxy,
+            &icon,
+            &self.config.window,
+            &default_title,
+            &web,
+        )?;
+        let native = self.native.install(&first.window, &proxy)?;
+        windows.insert(first.window.id(), first);
+
         let app_info = json!({
             "name": self.config.name,
             "identifier": self.config.identifier,
             "runtime": "100% Rust",
-            "server": self.server.origin(),
+            "server": origin,
             "html": self.config.html,
             "platform": std::env::consts::OS,
             "architecture": std::env::consts::ARCH,
         });
-        let origin = self.server.origin();
-        let navigation_origin = origin.clone();
-        let builder = WebViewBuilder::new()
-            .with_url(&origin)
-            .with_devtools(self.config.window.devtools)
-            .with_initialization_script(bridge_script())
-            .with_initialization_script(context_script)
-            .with_navigation_handler(move |url| url.starts_with(&navigation_origin))
-            .with_ipc_handler(move |request| {
-                match serde_json::from_str::<IpcRequest>(request.body()) {
-                    Ok(request) => {
-                        let _ = proxy.send_event(request);
-                    }
-                    Err(error) => eprintln!("Invalid renderer IPC request: {error}"),
-                }
-            });
-
-        #[cfg(any(
-            target_os = "windows",
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "android"
-        ))]
-        let webview = builder.build(&window)?;
-        #[cfg(not(any(
-            target_os = "windows",
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "android"
-        )))]
-        let webview = {
-            use tao::platform::unix::WindowExtUnix;
-            use wry::WebViewBuilderExtUnix;
-            let vbox = window.default_vbox().expect("a GTK window container");
-            builder.build_gtk(vbox)?
-        };
-
+        let base_window = self.config.window.clone();
         let server = self.server;
-        event_loop.run(move |event, _, control_flow| {
+        event_loop.run(move |event, target, control_flow| {
             *control_flow = ControlFlow::Wait;
             match event {
                 Event::WindowEvent {
                     event: WindowEvent::CloseRequested,
+                    window_id,
                     ..
                 } => {
-                    server.shutdown();
-                    *control_flow = ControlFlow::Exit;
+                    windows.remove(&window_id);
+                    if windows.is_empty() {
+                        server.shutdown();
+                        *control_flow = ControlFlow::Exit;
+                    }
                 }
-                Event::UserEvent(request) if request.method == "native.menu" => {
+                Event::UserEvent(UserEvent { request, .. }) if request.method == "native.menu" => {
                     let id = request.params["id"].as_str().unwrap_or_default();
                     native.dispatch_menu(id);
-                    emit(&webview, "ferron:menu", &request.params);
+                    for entry in windows.values() {
+                        emit(&entry.webview, "ferron:menu", &request.params);
+                    }
                 }
-                Event::UserEvent(request) if request.method == "native.tray" => {
+                Event::UserEvent(UserEvent { request, .. }) if request.method == "native.tray" => {
                     let kind = request.params["event"].as_str().unwrap_or_default();
                     native.dispatch_tray(kind);
-                    emit(&webview, "ferron:tray", &request.params);
+                    for entry in windows.values() {
+                        emit(&entry.webview, "ferron:tray", &request.params);
+                    }
                 }
-                Event::UserEvent(request) => {
-                    let response = match request.method.as_str() {
-                        "app.info" => IpcResponse::success(request.id, app_info.clone()),
-                        "app.greet" => {
-                            let name = request.params["name"].as_str().unwrap_or("Developer");
-                            IpcResponse::success(
-                                request.id,
-                                json!({
-                                    "message": format!("Hello, {name}! This response came from Rust."),
-                                    "server": server.origin(),
-                                    "timestamp": std::time::SystemTime::now()
-                                        .duration_since(std::time::UNIX_EPOCH)
-                                        .map(|duration| duration.as_secs())
-                                        .unwrap_or_default(),
-                                }),
-                            )
-                        }
-                        "window.minimize" => {
-                            window.set_minimized(true);
-                            IpcResponse::success(request.id, Value::Null)
-                        }
-                        "window.maximize" => {
-                            window.set_maximized(!window.is_maximized());
-                            IpcResponse::success(request.id, json!(window.is_maximized()))
-                        }
-                        "menu.context" => {
-                            IpcResponse::success(request.id, json!(native.show_context_menu(&window)))
-                        }
-                        "notification.show" => match Notification::from_params(&request.params) {
-                            Ok(notification) => match notification.show() {
-                                Ok(()) => IpcResponse::success(request.id, Value::Null),
-                                Err(error) => IpcResponse::failure(
-                                    request.id,
-                                    "notification_failed",
-                                    error.to_string(),
-                                ),
-                            },
-                            Err(message) => {
-                                IpcResponse::failure(request.id, "invalid_params", message)
-                            }
-                        },
-                        "window.close" => {
+                Event::UserEvent(UserEvent {
+                    window: id,
+                    request,
+                }) => {
+                    if request.method == "window.close" {
+                        windows.remove(&id);
+                        if windows.is_empty() {
                             server.shutdown();
                             *control_flow = ControlFlow::Exit;
-                            return;
                         }
-                        _ => IpcResponse::failure(
-                            request.id,
-                            "method_not_found",
-                            format!("Unknown native method: {}", request.method),
-                        ),
+                        return;
+                    }
+                    let response = if request.method == "window.open" {
+                        match merge_window_config(&base_window, &request.params).and_then(
+                            |config| {
+                                create_window(target, &proxy, &icon, &config, &default_title, &web)
+                                    .map_err(|error| error.to_string())
+                            },
+                        ) {
+                            Ok(entry) => {
+                                let new_id = format!("{:?}", entry.window.id());
+                                windows.insert(entry.window.id(), entry);
+                                IpcResponse::success(request.id.clone(), json!(new_id))
+                            }
+                            Err(message) => IpcResponse::failure(
+                                request.id.clone(),
+                                "window_open_failed",
+                                message,
+                            ),
+                        }
+                    } else if let Some(entry) = windows.get(&id) {
+                        handle_request(entry, &request, &app_info, &server, &native)
+                    } else {
+                        return;
                     };
-                    respond(&webview, response);
+                    if let Some(entry) = windows.get(&id) {
+                        respond(&entry.webview, response);
+                    }
                 }
                 _ => {}
             }
         });
     }
+}
+
+fn handle_request(
+    entry: &WindowEntry,
+    request: &IpcRequest,
+    app_info: &Value,
+    server: &Server,
+    native: &NativeHandles,
+) -> IpcResponse {
+    let window = &entry.window;
+    let id = request.id.clone();
+    let params = &request.params;
+    match request.method.as_str() {
+        "app.info" => IpcResponse::success(id, app_info.clone()),
+        "app.greet" => {
+            let name = params["name"].as_str().unwrap_or("Developer");
+            IpcResponse::success(
+                id,
+                json!({
+                    "message": format!("Hello, {name}! This response came from Rust."),
+                    "server": server.origin(),
+                    "timestamp": std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|duration| duration.as_secs())
+                        .unwrap_or_default(),
+                }),
+            )
+        }
+        "window.minimize" => {
+            window.set_minimized(true);
+            IpcResponse::success(id, Value::Null)
+        }
+        "window.maximize" => {
+            window.set_maximized(!window.is_maximized());
+            IpcResponse::success(id, json!(window.is_maximized()))
+        }
+        "window.restore" => {
+            window.set_minimized(false);
+            window.set_maximized(false);
+            IpcResponse::success(id, Value::Null)
+        }
+        "window.isMaximized" => IpcResponse::success(id, json!(window.is_maximized())),
+        "window.hide" => {
+            window.set_visible(false);
+            IpcResponse::success(id, Value::Null)
+        }
+        "window.show" => {
+            window.set_visible(true);
+            IpcResponse::success(id, Value::Null)
+        }
+        "window.focus" => {
+            window.set_focus();
+            IpcResponse::success(id, Value::Null)
+        }
+        "window.setAlwaysOnTop" => {
+            window.set_always_on_top(params["value"].as_bool().unwrap_or(true));
+            IpcResponse::success(id, Value::Null)
+        }
+        "window.setTitle" => match params["title"].as_str() {
+            Some(title) => {
+                window.set_title(title);
+                IpcResponse::success(id, Value::Null)
+            }
+            None => IpcResponse::failure(id, "invalid_params", "`title` must be a string"),
+        },
+        "window.setSize" => match parse_size(params) {
+            Some((width, height)) => {
+                window.set_inner_size(LogicalSize::new(width, height));
+                IpcResponse::success(id, Value::Null)
+            }
+            None => IpcResponse::failure(id, "invalid_params", "`width` and `height` are required"),
+        },
+        "window.center" => {
+            center_window(window);
+            IpcResponse::success(id, Value::Null)
+        }
+        "menu.context" => IpcResponse::success(id, json!(native.show_context_menu(window))),
+        "notification.show" => match Notification::from_params(params) {
+            Ok(notification) => match notification.show() {
+                Ok(()) => IpcResponse::success(id, Value::Null),
+                Err(error) => {
+                    IpcResponse::failure(id, "notification_failed", error.to_string())
+                }
+            },
+            Err(message) => IpcResponse::failure(id, "invalid_params", message),
+        },
+        _ => IpcResponse::failure(
+            id,
+            "method_not_found",
+            format!("Unknown native method: {}", request.method),
+        ),
+    }
+}
+
+fn parse_size(params: &Value) -> Option<(u32, u32)> {
+    let dimension = |key: &str| {
+        params[key]
+            .as_u64()
+            .filter(|value| *value > 0)
+            .and_then(|value| u32::try_from(value).ok())
+    };
+    Some((dimension("width")?, dimension("height")?))
+}
+
+/// Overlays renderer-provided options onto the base window configuration.
+fn merge_window_config(base: &WindowConfig, overrides: &Value) -> Result<WindowConfig, String> {
+    let mut merged = serde_json::to_value(base).map_err(|error| error.to_string())?;
+    if let (Some(target), Some(source)) = (merged.as_object_mut(), overrides.as_object()) {
+        for (key, value) in source {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    serde_json::from_value(merged).map_err(|error| format!("Invalid window options: {error}"))
+}
+
+fn center_window(window: &Window) {
+    if let Some(monitor) = window.current_monitor() {
+        let scale = monitor.scale_factor();
+        let screen = monitor.size().to_logical::<f64>(scale);
+        let origin = monitor.position().to_logical::<f64>(scale);
+        let size = window.outer_size().to_logical::<f64>(window.scale_factor());
+        window.set_outer_position(LogicalPosition::new(
+            origin.x + (screen.width - size.width) / 2.0,
+            origin.y + (screen.height - size.height) / 2.0,
+        ));
+    }
+}
+
+fn create_window(
+    target: &EventLoopWindowTarget<UserEvent>,
+    proxy: &EventLoopProxy<UserEvent>,
+    icon: &Icon,
+    config: &WindowConfig,
+    default_title: &str,
+    web: &Web,
+) -> crate::error::Result<WindowEntry> {
+    let mut window_builder = WindowBuilder::new()
+        .with_window_icon(Some(icon.clone()))
+        .with_title(config.title.clone().unwrap_or_else(|| default_title.into()))
+        .with_inner_size(LogicalSize::new(config.width, config.height))
+        .with_resizable(config.resizable)
+        .with_maximized(config.maximized)
+        .with_decorations(config.frame)
+        .with_transparent(config.transparent)
+        .with_always_on_top(config.always_on_top)
+        .with_visible(config.show);
+    if config.fullscreen {
+        window_builder =
+            window_builder.with_fullscreen(Some(tao::window::Fullscreen::Borderless(None)));
+    }
+    if let (Some(x), Some(y)) = (config.x, config.y) {
+        window_builder = window_builder.with_position(LogicalPosition::new(x, y));
+    }
+    if let (Some(width), Some(height)) = (config.min_width, config.min_height) {
+        window_builder = window_builder.with_min_inner_size(Size::Logical(LogicalSize::new(
+            f64::from(width),
+            f64::from(height),
+        )));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        window_builder = window_builder.with_skip_taskbar(config.skip_taskbar);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use tao::platform::unix::WindowBuilderExtUnix;
+        window_builder = window_builder.with_skip_taskbar(config.skip_taskbar);
+    }
+    let window = window_builder
+        .build(target)
+        .map_err(|error| crate::error::Error::Window(error.to_string()))?;
+    if config.center && config.x.is_none() {
+        center_window(&window);
+    }
+
+    let window_id = window.id();
+    let proxy = proxy.clone();
+    let navigation_origin = web.origin.clone();
+    let mut builder = WebViewBuilder::new()
+        .with_url(&web.origin)
+        .with_devtools(config.devtools)
+        .with_transparent(config.transparent)
+        .with_initialization_script(bridge_script())
+        .with_navigation_handler(move |url| url.starts_with(&navigation_origin))
+        .with_ipc_handler(move |request| {
+            match serde_json::from_str::<IpcRequest>(request.body()) {
+                Ok(request) => {
+                    let _ = proxy.send_event(UserEvent {
+                        window: window_id,
+                        request,
+                    });
+                }
+                Err(error) => eprintln!("Invalid renderer IPC request: {error}"),
+            }
+        });
+    if web.context_menu {
+        builder = builder.with_initialization_script(context_menu_script());
+    }
+
+    #[cfg(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android"
+    ))]
+    let webview = builder.build(&window)?;
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android"
+    )))]
+    let webview = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        let vbox = window.default_vbox().expect("a GTK window container");
+        builder.build_gtk(vbox)?
+    };
+    Ok(WindowEntry { window, webview })
+}
+
+fn emit(webview: &WebView, name: &str, detail: &Value) {
+    let _ = webview.evaluate_script(&format!(
+        "window.dispatchEvent(new CustomEvent({}, {{ detail: {detail} }}));",
+        serde_json::to_string(name).unwrap_or_default()
+    ));
 }
 
 fn load_icon(path: &Path) -> crate::error::Result<Icon> {
@@ -226,18 +419,10 @@ fn load_icon(path: &Path) -> crate::error::Result<Icon> {
     })
 }
 
-fn emit(webview: &wry::WebView, name: &str, detail: &Value) {
-    let _ = webview.evaluate_script(&format!(
-        "window.dispatchEvent(new CustomEvent({}, {{ detail: {detail} }}));",
-        serde_json::to_string(name).unwrap_or_default()
-    ));
-}
-
-fn respond(webview: &wry::WebView, response: IpcResponse) {
+fn respond(webview: &WebView, response: IpcResponse) {
     match serde_json::to_string(&response) {
         Ok(response) => {
-            let _ =
-                webview.evaluate_script(&format!("window.__ferronReceive?.({response});"));
+            let _ = webview.evaluate_script(&format!("window.__ferronReceive?.({response});"));
         }
         Err(error) => eprintln!("Could not serialize renderer response: {error}"),
     }
@@ -275,4 +460,34 @@ fn bridge_script() -> String {
 }})();"#,
         serde_json::to_string(std::env::consts::OS).unwrap_or_else(|_| "\"unknown\"".into())
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_requires_positive_dimensions() {
+        assert_eq!(
+            parse_size(&json!({"width": 400, "height": 300})),
+            Some((400, 300))
+        );
+        assert_eq!(parse_size(&json!({"width": 0, "height": 300})), None);
+        assert_eq!(parse_size(&json!({"width": 400})), None);
+    }
+
+    #[test]
+    fn open_options_override_the_base_config() {
+        let base = WindowConfig::default();
+        let merged = merge_window_config(
+            &base,
+            &json!({"width": 300, "frame": false, "title": "Aux"}),
+        )
+        .unwrap();
+        assert_eq!(merged.width, 300);
+        assert!(!merged.frame);
+        assert_eq!(merged.title.as_deref(), Some("Aux"));
+        assert_eq!(merged.height, base.height);
+        assert!(merge_window_config(&base, &json!({"width": "wide"})).is_err());
+    }
 }
