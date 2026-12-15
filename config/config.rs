@@ -20,7 +20,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             name: "Ferron".into(),
-            identifier: "dev.electronrust.app".into(),
+            identifier: "dev.ferron.app".into(),
             html: PathBuf::from("index.html"),
             window: WindowConfig::default(),
             server: ServerConfig::default(),
