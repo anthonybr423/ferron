@@ -32,4 +32,75 @@ impl BrowserWindow {
             app::project_root().join(path)
         };
     }
+
+    pub fn title(&mut self, value: impl Into<String>) -> &mut Self {
+        self.config.window.title = Some(value.into());
+        self
+    }
+
+    pub fn position(&mut self, value: (i32, i32)) -> &mut Self {
+        self.config.window.x = Some(value.0);
+        self.config.window.y = Some(value.1);
+        self
+    }
+
+    pub fn center(&mut self, value: bool) -> &mut Self {
+        self.config.window.center = value;
+        self
+    }
+
+    pub fn frame(&mut self, value: bool) -> &mut Self {
+        self.config.window.frame = value;
+        self
+    }
+
+    pub fn transparent(&mut self, value: bool) -> &mut Self {
+        self.config.window.transparent = value;
+        self
+    }
+
+    pub fn always_on_top(&mut self, value: bool) -> &mut Self {
+        self.config.window.always_on_top = value;
+        self
+    }
+
+    pub fn fullscreen(&mut self, value: bool) -> &mut Self {
+        self.config.window.fullscreen = value;
+        self
+    }
+
+    pub fn show(&mut self, value: bool) -> &mut Self {
+        self.config.window.show = value;
+        self
+    }
+
+    pub fn skip_taskbar(&mut self, value: bool) -> &mut Self {
+        self.config.window.skip_taskbar = value;
+        self
+    }
+
+    pub fn resizable(&mut self, value: bool) -> &mut Self {
+        self.config.window.resizable = value;
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setters_chain_and_update_window_config() {
+        let mut win = BrowserWindow::new(800, 600);
+        win.title("Hi")
+            .position((5, 6))
+            .frame(false)
+            .always_on_top(true)
+            .skip_taskbar(true);
+        let window = &win.config.window;
+        assert_eq!(window.title.as_deref(), Some("Hi"));
+        assert_eq!((window.x, window.y), (Some(5), Some(6)));
+        assert!(!window.frame && window.always_on_top && window.skip_taskbar);
+        assert_eq!((window.width, window.height), (800, 600));
+    }
 }

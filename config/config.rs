@@ -53,6 +53,15 @@ pub struct WindowConfig {
     pub resizable: bool,
     pub maximized: bool,
     pub devtools: bool,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub center: bool,
+    pub frame: bool,
+    pub transparent: bool,
+    pub always_on_top: bool,
+    pub fullscreen: bool,
+    pub show: bool,
+    pub skip_taskbar: bool,
 }
 
 impl Default for WindowConfig {
@@ -66,6 +75,15 @@ impl Default for WindowConfig {
             resizable: true,
             maximized: false,
             devtools: cfg!(debug_assertions),
+            x: None,
+            y: None,
+            center: false,
+            frame: true,
+            transparent: false,
+            always_on_top: false,
+            fullscreen: false,
+            show: true,
+            skip_taskbar: false,
         }
     }
 }
@@ -106,5 +124,18 @@ mod tests {
         assert_eq!(config.name, "My app");
         assert_eq!(config.html, PathBuf::from("index.html"));
         assert_eq!(config.server.port, 3000);
+    }
+
+    #[test]
+    fn window_options_parse_from_toml() {
+        let config: AppConfig = toml::from_str(
+            "[window]\nx = 10\ny = 20\nframe = false\nalways_on_top = true\ncenter = true",
+        )
+        .unwrap();
+        assert_eq!(config.window.x, Some(10));
+        assert_eq!(config.window.y, Some(20));
+        assert!(!config.window.frame);
+        assert!(config.window.always_on_top && config.window.center);
+        assert!(config.window.show && !config.window.fullscreen);
     }
 }
