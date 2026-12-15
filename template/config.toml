@@ -13,6 +13,12 @@ maximized = false
 devtools = true
 
 [server]
+# Legacy TCP server. Disabled by default: files are served via ferron://app.
+enabled = false
 host = "127.0.0.1"
 # Set to 0 to automatically choose a free port.
 port = 3000
+
+[security]
+# IPC methods the renderer may call; others get "permission_denied".
+allowed_methods = ["app.info", "app.greet", "window.minimize", "window.maximize", "window.close"]

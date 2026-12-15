@@ -16,9 +16,12 @@ pub fn when_ready(create_window: impl FnOnce() -> BrowserWindow) {
     CONFIG.set(config).ok();
 
     let window = create_window();
-    let server = Server::start(&window.config.server, &window.config.html)
-        .unwrap_or_else(|error| panic!("{error}"));
-    println!("Rust server running at {}", server.origin());
+    let server = window.config.server.enabled.then(|| {
+        let server = Server::start(&window.config.server, &window.config.html)
+            .unwrap_or_else(|error| panic!("{error}"));
+        println!("Rust server running at {}", server.origin());
+        server
+    });
     println!("Serving HTML from {}", window.config.html.display());
     if let Err(error) = Runtime::new(window.config, server).run() {
         eprintln!("{error}");

@@ -12,16 +12,54 @@ use wry::WebViewBuilder;
 use crate::{
     config::AppConfig,
     ipc::{IpcRequest, IpcResponse},
-    server::Server,
+    server::{self, Server},
 };
+
+#[cfg(windows)]
+const START_URL: &str = "http://ferron.localhost/";
+#[cfg(not(windows))]
+const START_URL: &str = "ferron://app/";
+
+fn is_internal_url(url: String) -> bool {
+    url.starts_with("ferron://app/")
+        || url == "ferron://app"
+        || url.starts_with("http://ferron.localhost/")
+        || url == "http://ferron.localhost"
+}
+
+fn protocol_response(
+    root: &Path,
+    html: &Path,
+    csp: &str,
+    method: &str,
+    uri: &str,
+) -> wry::http::Response<std::borrow::Cow<'static, [u8]>> {
+    let (status, content_type, body) = if method != "GET" && method != "HEAD" {
+        (405, "text/plain", b"Method not allowed".to_vec())
+    } else {
+        let target = uri
+            .split_once("://")
+            .and_then(|(_, rest)| rest.find('/').map(|index| &rest[index..]))
+            .unwrap_or("/");
+        server::load(root, html, target)
+    };
+    wry::http::Response::builder()
+        .status(status)
+        .header("Content-Type", content_type)
+        .header("Cache-Control", "no-cache")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Content-Security-Policy", csp)
+        .body(std::borrow::Cow::Owned(body))
+        .expect("a valid protocol response")
+}
 
 pub struct Runtime {
     config: AppConfig,
-    server: Server,
+    server: Option<Server>,
 }
 
 impl Runtime {
-    pub fn new(config: AppConfig, server: Server) -> Self {
+    pub fn new(config: AppConfig, server: Option<Server>) -> Self {
         Self { config, server }
     }
 
@@ -55,18 +93,33 @@ impl Runtime {
             "name": self.config.name,
             "identifier": self.config.identifier,
             "runtime": "100% Rust",
-            "server": self.server.origin(),
+            "server": self.server.as_ref().map(Server::origin),
             "html": self.config.html,
             "platform": std::env::consts::OS,
             "architecture": std::env::consts::ARCH,
         });
-        let origin = self.server.origin();
-        let navigation_origin = origin.clone();
+        let root = self
+            .config
+            .html
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let html = self.config.html.clone();
+        let csp = self.config.security.csp.clone();
         let builder = WebViewBuilder::new()
-            .with_url(&origin)
+            .with_url(START_URL)
             .with_devtools(self.config.window.devtools)
             .with_initialization_script(bridge_script())
-            .with_navigation_handler(move |url| url.starts_with(&navigation_origin))
+            .with_custom_protocol("ferron".into(), move |_id, request| {
+                protocol_response(
+                    &root,
+                    &html,
+                    &csp,
+                    request.method().as_str(),
+                    &request.uri().to_string(),
+                )
+            })
+            .with_navigation_handler(is_internal_url)
             .with_ipc_handler(move |request| {
                 match serde_json::from_str::<IpcRequest>(request.body()) {
                     Ok(request) => {
@@ -97,6 +150,7 @@ impl Runtime {
         };
 
         let server = self.server;
+        let security = self.config.security.clone();
         event_loop.run(move |event, _, control_flow| {
             *control_flow = ControlFlow::Wait;
             match event {
@@ -104,11 +158,20 @@ impl Runtime {
                     event: WindowEvent::CloseRequested,
                     ..
                 } => {
-                    server.shutdown();
+                    if let Some(server) = &server {
+                        server.shutdown();
+                    }
                     *control_flow = ControlFlow::Exit;
                 }
                 Event::UserEvent(request) => {
-                    let response = match request.method.as_str() {
+                    let response = if !security.is_allowed(&request.method) {
+                        IpcResponse::failure(
+                            request.id,
+                            "permission_denied",
+                            format!("Method not allowed: {}", request.method),
+                        )
+                    } else {
+                        match request.method.as_str() {
                         "app.info" => IpcResponse::success(request.id, app_info.clone()),
                         "app.greet" => {
                             let name = request.params["name"].as_str().unwrap_or("Developer");
@@ -116,7 +179,7 @@ impl Runtime {
                                 request.id,
                                 json!({
                                     "message": format!("Hello, {name}! This response came from Rust."),
-                                    "server": server.origin(),
+                                    "server": server.as_ref().map(Server::origin),
                                     "timestamp": std::time::SystemTime::now()
                                         .duration_since(std::time::UNIX_EPOCH)
                                         .map(|duration| duration.as_secs())
@@ -133,7 +196,10 @@ impl Runtime {
                             IpcResponse::success(request.id, json!(window.is_maximized()))
                         }
                         "window.close" => {
-                            server.shutdown();
+                            respond(&webview, IpcResponse::success(request.id, Value::Null));
+                            if let Some(server) = &server {
+                                server.shutdown();
+                            }
                             *control_flow = ControlFlow::Exit;
                             return;
                         }
@@ -142,6 +208,7 @@ impl Runtime {
                             "method_not_found",
                             format!("Unknown native method: {}", request.method),
                         ),
+                        }
                     };
                     respond(&webview, response);
                 }
@@ -184,8 +251,7 @@ fn load_icon(path: &Path) -> crate::error::Result<Icon> {
 fn respond(webview: &wry::WebView, response: IpcResponse) {
     match serde_json::to_string(&response) {
         Ok(response) => {
-            let _ =
-                webview.evaluate_script(&format!("window.__ferronReceive?.({response});"));
+            let _ = webview.evaluate_script(&format!("window.__ferronReceive?.({response});"));
         }
         Err(error) => eprintln!("Could not serialize renderer response: {error}"),
     }
@@ -223,4 +289,38 @@ fn bridge_script() -> String {
 }})();"#,
         serde_json::to_string(std::env::consts::OS).unwrap_or_else(|_| "\"unknown\"".into())
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigation_is_limited_to_the_app_origin() {
+        assert!(is_internal_url("ferron://app/index.html".into()));
+        assert!(is_internal_url("http://ferron.localhost/".into()));
+        assert!(!is_internal_url("http://127.0.0.1:3000/".into()));
+        assert!(!is_internal_url("https://evil.com/".into()));
+        assert!(!is_internal_url("ferron://app.evil.com/".into()));
+    }
+
+    #[test]
+    fn protocol_blocks_traversal_and_sets_csp() {
+        let dir = tempfile::tempdir().unwrap();
+        let html = dir.path().join("index.html");
+        std::fs::write(&html, "ok").unwrap();
+        let ok = protocol_response(
+            dir.path(),
+            &html,
+            "default-src 'self'",
+            "GET",
+            "ferron://app/",
+        );
+        assert_eq!(ok.status(), 200);
+        assert!(ok.headers().contains_key("Content-Security-Policy"));
+        let bad = protocol_response(dir.path(), &html, "x", "GET", "ferron://app/../secret");
+        assert_eq!(bad.status(), 403);
+        let post = protocol_response(dir.path(), &html, "x", "POST", "ferron://app/");
+        assert_eq!(post.status(), 405);
+    }
 }
