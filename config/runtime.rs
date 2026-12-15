@@ -11,7 +11,7 @@ use wry::WebViewBuilder;
 
 use crate::{
     config::AppConfig,
-    ipc::{IpcRequest, IpcResponse},
+    ipc::{IpcRequest, IpcResponse, UiEvent, dispatch, emit_script},
     server::Server,
 };
 
@@ -26,8 +26,9 @@ impl Runtime {
     }
 
     pub fn run(self) -> crate::error::Result<()> {
-        let event_loop = EventLoopBuilder::<IpcRequest>::with_user_event().build();
+        let event_loop = EventLoopBuilder::<UiEvent>::with_user_event().build();
         let proxy = event_loop.create_proxy();
+        crate::app::set_proxy(proxy.clone());
         let icon = load_icon(&crate::app::icon_path())?;
         let window_config = &self.config.window;
         let mut window_builder = WindowBuilder::new()
@@ -70,7 +71,7 @@ impl Runtime {
             .with_ipc_handler(move |request| {
                 match serde_json::from_str::<IpcRequest>(request.body()) {
                     Ok(request) => {
-                        let _ = proxy.send_event(request);
+                        let _ = proxy.send_event(UiEvent::Request(request));
                     }
                     Err(error) => eprintln!("Invalid renderer IPC request: {error}"),
                 }
@@ -107,7 +108,14 @@ impl Runtime {
                     server.shutdown();
                     *control_flow = ControlFlow::Exit;
                 }
-                Event::UserEvent(request) => {
+                Event::UserEvent(UiEvent::Emit { event, payload }) => {
+                    let _ = webview.evaluate_script(&emit_script(&event, &payload));
+                }
+                Event::UserEvent(UiEvent::Request(request)) => {
+                    if let Some(response) = dispatch(&request) {
+                        respond(&webview, response);
+                        return;
+                    }
                     let response = match request.method.as_str() {
                         "app.info" => IpcResponse::success(request.id, app_info.clone()),
                         "app.greet" => {
@@ -217,8 +225,24 @@ fn bridge_script() -> String {
       request.resolve(response.result);
     }}
   }};
+  const listeners = new Map();
+  const on = (event, callback) => {{
+    if (!listeners.has(event)) listeners.set(event, new Set());
+    listeners.get(event).add(callback);
+    return () => off(event, callback);
+  }};
+  const off = (event, callback) => {{
+    const set = listeners.get(event);
+    if (!set) return;
+    if (callback) set.delete(callback); else set.clear();
+  }};
+  window.__ferronEmit = (event, payload) => {{
+    for (const callback of [...(listeners.get(event) || [])]) {{
+      try {{ callback(payload); }} catch (error) {{ console.error(error); }}
+    }}
+  }};
   Object.defineProperty(window, 'ferron', {{
-    value: Object.freeze({{ invoke, platform: {} }}),
+    value: Object.freeze({{ invoke, on, off, platform: {} }}),
   }});
 }})();"#,
         serde_json::to_string(std::env::consts::OS).unwrap_or_else(|_| "\"unknown\"".into())

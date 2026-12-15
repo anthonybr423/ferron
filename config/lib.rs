@@ -1,8 +1,10 @@
 pub mod app;
+pub mod ipc;
+
+pub use serde_json;
 
 mod config;
 mod error;
-mod ipc;
 mod runtime;
 mod server;
 
