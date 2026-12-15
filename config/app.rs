@@ -1,11 +1,35 @@
 use std::{
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
 };
 
-use crate::{AppConfig, BrowserWindow, Runtime, Server};
+use serde_json::Value;
+use tao::event_loop::EventLoopProxy;
+
+use crate::{AppConfig, BrowserWindow, Runtime, Server, ipc::UiEvent};
 
 static CONFIG: OnceLock<AppConfig> = OnceLock::new();
+static PROXY: Mutex<Option<EventLoopProxy<UiEvent>>> = Mutex::new(None);
+
+/// Sends an event to the renderer (`window.ferron.on(event, cb)`).
+/// Returns false when the app is not running yet.
+pub fn emit(event: &str, payload: Value) -> bool {
+    let proxy = PROXY.lock().ok().and_then(|guard| guard.clone());
+    proxy.is_some_and(|proxy| {
+        proxy
+            .send_event(UiEvent::Emit {
+                event: event.to_string(),
+                payload,
+            })
+            .is_ok()
+    })
+}
+
+pub(crate) fn set_proxy(proxy: EventLoopProxy<UiEvent>) {
+    if let Ok(mut guard) = PROXY.lock() {
+        *guard = Some(proxy);
+    }
+}
 
 pub fn when_ready(create_window: impl FnOnce() -> BrowserWindow) {
     let config = config_path()
