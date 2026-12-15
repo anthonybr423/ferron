@@ -11,7 +11,7 @@ use wry::{WebView, WebViewBuilder};
 
 use crate::{
     config::{AppConfig, WindowConfig},
-    ipc::{IpcRequest, IpcResponse},
+    ipc::{IpcRequest, IpcResponse, UiEvent, dispatch, emit_script},
     menu::{NativeHandles, NativeUi, context_menu_script},
     notification::Notification,
     server::{self, Server},
@@ -22,11 +22,6 @@ const START_URL: &str = "http://ferron.localhost/";
 #[cfg(not(windows))]
 const START_URL: &str = "ferron://app/";
 
-/// An IPC request tagged with the window that sent it.
-pub(crate) struct UserEvent {
-    pub(crate) window: WindowId,
-    pub(crate) request: IpcRequest,
-}
 
 struct WindowEntry {
     window: Window,
@@ -98,8 +93,9 @@ impl Runtime {
     }
 
     pub fn run(self) -> crate::error::Result<()> {
-        let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+        let event_loop = EventLoopBuilder::<UiEvent>::with_user_event().build();
         let proxy = event_loop.create_proxy();
+        crate::app::set_proxy(proxy.clone());
         let icon = load_icon(&crate::app::icon_path())?;
         let origin = self.server.as_ref().map(Server::origin);
         let default_title = self.config.name.clone();
@@ -156,21 +152,26 @@ impl Runtime {
                         *control_flow = ControlFlow::Exit;
                     }
                 }
-                Event::UserEvent(UserEvent { request, .. }) if request.method == "native.menu" => {
+                Event::UserEvent(UiEvent::Emit { event, payload }) => {
+                    for entry in windows.values() {
+                        let _ = entry.webview.evaluate_script(&emit_script(&event, &payload));
+                    }
+                }
+                Event::UserEvent(UiEvent::Request { request, .. }) if request.method == "native.menu" => {
                     let id = request.params["id"].as_str().unwrap_or_default();
                     native.dispatch_menu(id);
                     for entry in windows.values() {
                         emit(&entry.webview, "ferron:menu", &request.params);
                     }
                 }
-                Event::UserEvent(UserEvent { request, .. }) if request.method == "native.tray" => {
+                Event::UserEvent(UiEvent::Request { request, .. }) if request.method == "native.tray" => {
                     let kind = request.params["event"].as_str().unwrap_or_default();
                     native.dispatch_tray(kind);
                     for entry in windows.values() {
                         emit(&entry.webview, "ferron:tray", &request.params);
                     }
                 }
-                Event::UserEvent(UserEvent {
+                Event::UserEvent(UiEvent::Request {
                     window: id,
                     request,
                 }) => {
@@ -184,6 +185,12 @@ impl Runtime {
                                     format!("Method not allowed: {}", request.method),
                                 ),
                             );
+                        }
+                        return;
+                    }
+                    if let Some(response) = dispatch(&request) {
+                        if let Some(entry) = windows.get(&id) {
+                            respond(&entry.webview, response);
                         }
                         return;
                     }
@@ -372,8 +379,8 @@ fn center_window(window: &Window) {
 }
 
 fn create_window(
-    target: &EventLoopWindowTarget<UserEvent>,
-    proxy: &EventLoopProxy<UserEvent>,
+    target: &EventLoopWindowTarget<UiEvent>,
+    proxy: &EventLoopProxy<UiEvent>,
     icon: &Icon,
     config: &WindowConfig,
     default_title: &str,
@@ -443,7 +450,7 @@ fn create_window(
         .with_ipc_handler(move |request| {
             match serde_json::from_str::<IpcRequest>(request.body()) {
                 Ok(request) => {
-                    let _ = proxy.send_event(UserEvent {
+                    let _ = proxy.send_event(UiEvent::Request {
                         window: window_id,
                         request,
                     });

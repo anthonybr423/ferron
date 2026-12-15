@@ -11,8 +11,7 @@ use tray_icon::{
 
 use crate::{
     error::{Error, Result},
-    ipc::IpcRequest,
-    runtime::UserEvent,
+    ipc::{IpcRequest, UiEvent},
 };
 
 pub type Callback = Arc<dyn Fn() + Send + Sync>;
@@ -254,7 +253,7 @@ impl NativeUi {
     pub(crate) fn install(
         &self,
         window: &Window,
-        proxy: &EventLoopProxy<UserEvent>,
+        proxy: &EventLoopProxy<UiEvent>,
     ) -> Result<NativeHandles> {
         let mut callbacks = HashMap::new();
         let mut menu = None;
@@ -360,8 +359,8 @@ impl NativeHandles {
     }
 }
 
-fn native_request(window: WindowId, method: &str, params: serde_json::Value) -> UserEvent {
-    UserEvent {
+fn native_request(window: WindowId, method: &str, params: serde_json::Value) -> UiEvent {
+    UiEvent::Request {
         window,
         request: IpcRequest {
             id: String::new(),

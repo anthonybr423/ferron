@@ -262,6 +262,40 @@ try {
 
 All native parameters are validated in Rust, and no shell command line is ever built from renderer input.
 
+### Custom handlers (Rust)
+
+Register handlers before `app::when_ready`. They are checked before the built-in methods.
+
+```rust
+use ferron::ipc;
+
+ipc::handle("math.sum", |params| {
+    let a = params["a"].as_f64().ok_or("a must be a number")?;
+    let b = params["b"].as_f64().ok_or("b must be a number")?;
+    Ok(ferron::serde_json::json!(a + b))
+});
+```
+
+```js
+const total = await window.ferron.invoke('math.sum', { a: 1, b: 2 });
+```
+
+An `Err(message)` rejects the promise with `error.code === 'handler_error'`.
+
+### Events (Rust to JS)
+
+```rust
+ferron::app::emit("progress", ferron::serde_json::json!({ "percent": 40 }));
+```
+
+```js
+const stop = window.ferron.on('progress', (data) => console.log(data.percent));
+window.ferron.off('progress', callback); // or off('progress') to remove all
+stop(); // on() also returns an unsubscribe function
+```
+
+`app::emit` is safe to call from any thread and returns `false` if the app is not running yet.
+
 ## Architecture
 
 ```text
