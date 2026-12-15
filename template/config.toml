@@ -21,4 +21,4 @@ port = 3000
 
 [security]
 # IPC methods the renderer may call; others get "permission_denied".
-allowed_methods = ["app.info", "app.greet", "window.minimize", "window.maximize", "window.close"]
+allowed_methods = ["app.info", "app.greet", "window.minimize", "window.maximize", "window.restore", "window.isMaximized", "window.hide", "window.show", "window.focus", "window.setAlwaysOnTop", "window.setTitle", "window.setSize", "window.center", "window.open", "window.close"]

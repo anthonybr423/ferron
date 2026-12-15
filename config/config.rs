@@ -55,6 +55,15 @@ pub struct WindowConfig {
     pub resizable: bool,
     pub maximized: bool,
     pub devtools: bool,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub center: bool,
+    pub frame: bool,
+    pub transparent: bool,
+    pub always_on_top: bool,
+    pub fullscreen: bool,
+    pub show: bool,
+    pub skip_taskbar: bool,
 }
 
 impl Default for WindowConfig {
@@ -68,6 +77,15 @@ impl Default for WindowConfig {
             resizable: true,
             maximized: false,
             devtools: cfg!(debug_assertions),
+            x: None,
+            y: None,
+            center: false,
+            frame: true,
+            transparent: false,
+            always_on_top: false,
+            fullscreen: false,
+            show: true,
+            skip_taskbar: false,
         }
     }
 }
@@ -95,11 +113,22 @@ impl Default for ServerConfig {
 
 pub const DEFAULT_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
-pub const DEFAULT_METHODS: [&str; 4] = [
+pub const DEFAULT_METHODS: [&str; 15] = [
     "app.info",
     "app.greet",
     "window.minimize",
     "window.maximize",
+    "window.restore",
+    "window.isMaximized",
+    "window.hide",
+    "window.show",
+    "window.focus",
+    "window.setAlwaysOnTop",
+    "window.setTitle",
+    "window.setSize",
+    "window.center",
+    "window.open",
+    "window.close",
 ];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -112,9 +141,8 @@ pub struct SecurityConfig {
 
 impl Default for SecurityConfig {
     fn default() -> Self {
-        let mut allowed_methods: Vec<String> =
+        let allowed_methods: Vec<String> =
             DEFAULT_METHODS.iter().map(|m| m.to_string()).collect();
-        allowed_methods.push("window.close".into());
         Self {
             allowed_methods,
             csp: DEFAULT_CSP.into(),
@@ -165,5 +193,18 @@ mod tests {
         assert_eq!(config.name, "My app");
         assert_eq!(config.html, PathBuf::from("index.html"));
         assert_eq!(config.server.port, 3000);
+    }
+
+    #[test]
+    fn window_options_parse_from_toml() {
+        let config: AppConfig = toml::from_str(
+            "[window]\nx = 10\ny = 20\nframe = false\nalways_on_top = true\ncenter = true",
+        )
+        .unwrap();
+        assert_eq!(config.window.x, Some(10));
+        assert_eq!(config.window.y, Some(20));
+        assert!(!config.window.frame);
+        assert!(config.window.always_on_top && config.window.center);
+        assert!(config.window.show && !config.window.fullscreen);
     }
 }
