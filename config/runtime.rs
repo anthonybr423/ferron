@@ -12,6 +12,8 @@ use wry::{WebView, WebViewBuilder};
 use crate::{
     config::{AppConfig, WindowConfig},
     ipc::{IpcRequest, IpcResponse},
+    menu::{NativeHandles, NativeUi, context_menu_script},
+    notification::Notification,
     server::{self, Server},
 };
 
@@ -21,9 +23,9 @@ const START_URL: &str = "http://ferron.localhost/";
 const START_URL: &str = "ferron://app/";
 
 /// An IPC request tagged with the window that sent it.
-struct UserEvent {
-    window: WindowId,
-    request: IpcRequest,
+pub(crate) struct UserEvent {
+    pub(crate) window: WindowId,
+    pub(crate) request: IpcRequest,
 }
 
 struct WindowEntry {
@@ -31,7 +33,7 @@ struct WindowEntry {
     webview: WebView,
 }
 
-/// Where the renderer loads its content from.
+/// Settings shared by every window created by the runtime.
 #[derive(Clone)]
 struct Web {
     start_url: String,
@@ -39,6 +41,7 @@ struct Web {
     root: PathBuf,
     html: PathBuf,
     csp: String,
+    context_menu: bool,
 }
 
 fn is_internal_url(url: &str) -> bool {
@@ -77,11 +80,21 @@ fn protocol_response(
 pub struct Runtime {
     config: AppConfig,
     server: Option<Server>,
+    native: NativeUi,
 }
 
 impl Runtime {
     pub fn new(config: AppConfig, server: Option<Server>) -> Self {
-        Self { config, server }
+        Self {
+            config,
+            server,
+            native: NativeUi::default(),
+        }
+    }
+
+    pub(crate) fn with_native(mut self, native: NativeUi) -> Self {
+        self.native = native;
+        self
     }
 
     pub fn run(self) -> crate::error::Result<()> {
@@ -101,6 +114,7 @@ impl Runtime {
                 .to_path_buf(),
             html: self.config.html.clone(),
             csp: self.config.security.csp.clone(),
+            context_menu: self.native.has_context_menu(),
         };
 
         let mut windows: HashMap<WindowId, WindowEntry> = HashMap::new();
@@ -112,6 +126,7 @@ impl Runtime {
             &default_title,
             &web,
         )?;
+        let native = self.native.install(&first.window, &proxy)?;
         windows.insert(first.window.id(), first);
 
         let app_info = json!({
@@ -138,6 +153,20 @@ impl Runtime {
                     if windows.is_empty() {
                         shutdown(&server);
                         *control_flow = ControlFlow::Exit;
+                    }
+                }
+                Event::UserEvent(UserEvent { request, .. }) if request.method == "native.menu" => {
+                    let id = request.params["id"].as_str().unwrap_or_default();
+                    native.dispatch_menu(id);
+                    for entry in windows.values() {
+                        emit(&entry.webview, "ferron:menu", &request.params);
+                    }
+                }
+                Event::UserEvent(UserEvent { request, .. }) if request.method == "native.tray" => {
+                    let kind = request.params["event"].as_str().unwrap_or_default();
+                    native.dispatch_tray(kind);
+                    for entry in windows.values() {
+                        emit(&entry.webview, "ferron:tray", &request.params);
                     }
                 }
                 Event::UserEvent(UserEvent {
@@ -190,7 +219,7 @@ impl Runtime {
                             ),
                         }
                     } else if let Some(entry) = windows.get(&id) {
-                        handle_request(entry, &request, &app_info, server.as_ref())
+                        handle_request(entry, &request, &app_info, server.as_ref(), &native)
                     } else {
                         return;
                     };
@@ -215,6 +244,7 @@ fn handle_request(
     request: &IpcRequest,
     app_info: &Value,
     server: Option<&Server>,
+    native: &NativeHandles,
 ) -> IpcResponse {
     let window = &entry.window;
     let id = request.id.clone();
@@ -283,6 +313,16 @@ fn handle_request(
             center_window(window);
             IpcResponse::success(id, Value::Null)
         }
+        "menu.context" => IpcResponse::success(id, json!(native.show_context_menu(window))),
+        "notification.show" => match Notification::from_params(params) {
+            Ok(notification) => match notification.show() {
+                Ok(()) => IpcResponse::success(id, Value::Null),
+                Err(error) => {
+                    IpcResponse::failure(id, "notification_failed", error.to_string())
+                }
+            },
+            Err(message) => IpcResponse::failure(id, "invalid_params", message),
+        },
         _ => IpcResponse::failure(
             id,
             "method_not_found",
@@ -377,7 +417,7 @@ fn create_window(
     let proxy = proxy.clone();
     let origin = web.origin.clone();
     let (root, html, csp) = (web.root.clone(), web.html.clone(), web.csp.clone());
-    let builder = WebViewBuilder::new()
+    let mut builder = WebViewBuilder::new()
         .with_url(&web.start_url)
         .with_devtools(config.devtools)
         .with_transparent(config.transparent)
@@ -405,6 +445,9 @@ fn create_window(
                 Err(error) => eprintln!("Invalid renderer IPC request: {error}"),
             }
         });
+    if web.context_menu {
+        builder = builder.with_initialization_script(context_menu_script());
+    }
 
     #[cfg(any(
         target_os = "windows",
@@ -426,6 +469,13 @@ fn create_window(
         builder.build_gtk(vbox)?
     };
     Ok(WindowEntry { window, webview })
+}
+
+fn emit(webview: &WebView, name: &str, detail: &Value) {
+    let _ = webview.evaluate_script(&format!(
+        "window.dispatchEvent(new CustomEvent({}, {{ detail: {detail} }}));",
+        serde_json::to_string(name).unwrap_or_default()
+    ));
 }
 
 fn load_icon(path: &Path) -> crate::error::Result<Icon> {
