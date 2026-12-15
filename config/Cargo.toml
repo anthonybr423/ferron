@@ -1,6 +1,6 @@
 [package]
 name = "ferron"
-version = "0.2.0"
+version = "0.2.5"
 edition = "2024"
 description = "A native desktop application runtime powered only by Rust"
 
@@ -22,12 +22,14 @@ dirs = "6"
 open = "5"
 rfd = "0.15"
 ico = "0.4"
+notify-rust = "4.19.0"
 percent-encoding = "2.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tao = "0.38"
 thiserror = "2.0"
 toml = "0.9"
+tray-icon = "0.28.0"
 wry = "0.58"
 
 [dev-dependencies]
