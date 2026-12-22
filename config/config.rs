@@ -141,8 +141,7 @@ pub struct SecurityConfig {
 
 impl Default for SecurityConfig {
     fn default() -> Self {
-        let allowed_methods: Vec<String> =
-            DEFAULT_METHODS.iter().map(|m| m.to_string()).collect();
+        let allowed_methods: Vec<String> = DEFAULT_METHODS.iter().map(|m| m.to_string()).collect();
         Self {
             allowed_methods,
             csp: DEFAULT_CSP.into(),
@@ -206,5 +205,31 @@ mod tests {
         assert!(!config.window.frame);
         assert!(config.window.always_on_top && config.window.center);
         assert!(config.window.show && !config.window.fullscreen);
+    }
+
+    #[test]
+    fn invalid_toml_and_missing_file_are_errors() {
+        assert!(toml::from_str::<AppConfig>("[window").is_err());
+        assert!(toml::from_str::<AppConfig>("[window]\nwidth = \"x\"").is_err());
+        assert!(AppConfig::load("/no/such/dir/config.toml").is_err());
+    }
+
+    #[test]
+    fn allowlist_is_exact_match() {
+        let security = SecurityConfig::default();
+        assert!(!security.is_allowed("app.inf"));
+        assert!(!security.is_allowed("APP.INFO"));
+        assert!(!security.is_allowed(""));
+        assert!(!security.is_allowed("shell.openExternal"));
+        for method in DEFAULT_METHODS {
+            assert!(security.is_allowed(method));
+        }
+    }
+
+    #[test]
+    fn security_section_overrides_csp() {
+        let config: AppConfig = toml::from_str("[security]\ncsp = \"default-src 'none'\"").unwrap();
+        assert_eq!(config.security.csp, "default-src 'none'");
+        assert!(config.security.is_allowed("app.info"));
     }
 }
