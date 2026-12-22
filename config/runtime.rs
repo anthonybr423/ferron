@@ -113,6 +113,16 @@ impl Runtime {
             context_menu: self.native.has_context_menu(),
         };
 
+        if crate::watch::enabled() {
+            let proxy = proxy.clone();
+            crate::watch::watch(
+                web.root.clone(),
+                std::time::Duration::from_millis(500),
+                move || proxy.send_event(UiEvent::Reload).is_ok(),
+            );
+            println!("Hot reload watching {}", web.root.display());
+        }
+
         let mut windows: HashMap<WindowId, WindowEntry> = HashMap::new();
         let first = create_window(
             &event_loop,
@@ -150,6 +160,11 @@ impl Runtime {
                     if windows.is_empty() {
                         shutdown(&server);
                         *control_flow = ControlFlow::Exit;
+                    }
+                }
+                Event::UserEvent(UiEvent::Reload) => {
+                    for entry in windows.values() {
+                        let _ = entry.webview.evaluate_script("location.reload();");
                     }
                 }
                 Event::UserEvent(UiEvent::Emit { event, payload }) => {
@@ -556,8 +571,21 @@ fn bridge_script() -> String {
       request.resolve(response.result);
     }}
   }};
+  const listeners = new Map();
+  const on = (event, callback) => {{
+    if (!listeners.has(event)) listeners.set(event, new Set());
+    listeners.get(event).add(callback);
+  }};
+  const off = (event, callback) => {{
+    const set = listeners.get(event);
+    if (!set) return;
+    if (callback) set.delete(callback); else set.clear();
+  }};
+  window.__ferronEmit = (event, payload) => {{
+    for (const callback of [...(listeners.get(event) || [])]) callback(payload);
+  }};
   Object.defineProperty(window, 'ferron', {{
-    value: Object.freeze({{ invoke, platform: {} }}),
+    value: Object.freeze({{ invoke, on, off, platform: {} }}),
   }});
 }})();"#,
         serde_json::to_string(std::env::consts::OS).unwrap_or_else(|_| "\"unknown\"".into())

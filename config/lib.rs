@@ -10,6 +10,7 @@ mod error;
 mod native;
 mod runtime;
 mod server;
+mod watch;
 
 use std::path::Path;
 
