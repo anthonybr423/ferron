@@ -31,7 +31,7 @@ pub fn dispatch(identifier: &str, method: &str, params: &Value) -> Option<Native
         "app.getPath" => get_path(identifier, params),
         "clipboard.readText" => read_text(),
         "clipboard.writeText" => write_text(params),
-        _ => return None,
+        _ => return crate::system::dispatch(identifier, method, params),
     })
 }
 
