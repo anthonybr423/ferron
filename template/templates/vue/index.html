@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>App</title>
+  <style>body { font-family: system-ui, sans-serif; margin: 2rem; }</style>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module">
+    import { createApp, h, ref } from 'https://esm.sh/vue@3.5.13';
+
+    // Render functions avoid Vue's runtime template compiler (needs unsafe-eval).
+    const App = {
+      setup() {
+        const message = ref('');
+        const greet = async () => {
+          const result = await window.ferron.invoke('app.greet', { name: 'Vue' });
+          message.value = result.message;
+        };
+        return () => h('main', [
+          h('h1', 'Ferron + Vue'),
+          h('button', { onClick: greet }, 'Call Rust'),
+          h('p', message.value),
+        ]);
+      },
+    };
+
+    createApp(App).mount('#app');
+  </script>
+</body>
+</html>
