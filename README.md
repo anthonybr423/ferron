@@ -328,7 +328,8 @@ Node.js is used only by the development CLI. **Your packaged application runs wi
 | `ferron init` | Create a starter project |
 | `ferron init --no-config` | Scaffold without `config.toml` |
 | `ferron dev` | Compile and open your application |
-| `ferron build` | Build the portable app and Windows installer |
+| `ferron build` | Build the portable app and the native package for your OS |
+| `ferron build --target <os>` | `windows`, `linux` or `macos` (must match the host OS) |
 | `ferron test` | Run Rust tests |
 | `ferron --help` | Display command help |
 | `ferron --version` | Display the CLI version |
@@ -352,6 +353,16 @@ dist/
 
 Executable names follow the `name` field in your application's `package.json`.
 
+Packaging runs natively, so build on the OS you are targeting:
+
+| OS | Output | Requirements |
+| --- | --- | --- |
+| Windows | `name-setup.exe` (NSIS, bundled) | WebView2 on end-user machines |
+| Linux | `name_<version>_<arch>.deb` | `dpkg-deb` (`sudo apt install dpkg`); runtime needs `libwebkit2gtk-4.1-0` and `libgtk-3-0` |
+| macOS | `Name.app` with `Info.plist` and `icon.icns` | none beyond Rust; the `.icns` is generated from your icon |
+
+`ferron build` fails with a clear message when a required tool is missing or when `--target` does not match the host OS. The version and description in `package.json` are used for the `.deb` and `Info.plist`.
+
 <table>
   <tr>
     <td width="50%">
@@ -369,13 +380,9 @@ End users do **not** need Node.js, npm, Rust, or Cargo. The installer checks for
 
 ## Make it yours
 
-Replace the default icon with your own valid, multi-resolution ICO file:
+Replace the default icon with your own `.ico` (multi-resolution) or `.png` file. Ferron looks for these, in order: `icon.png` and `icon.ico` in the project root, then `config/icon.png` and `config/icon.ico`.
 
-```text
-config/icon.ico
-```
-
-Ferron embeds it into the executable and applies it to the native window and installer.
+Ferron applies it to the native window and tray, and converts it as needed: `.ico` for the Windows installer, `.png` for the Linux package and `.icns` for the macOS bundle. On Windows, the executable's embedded icon is always `config/icon.ico`.
 
 ## Development
 
