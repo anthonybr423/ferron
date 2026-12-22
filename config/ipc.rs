@@ -40,6 +40,8 @@ pub(crate) enum UiEvent {
         event: String,
         payload: Value,
     },
+    /// Dev only: an app file changed, reload every webview.
+    Reload,
 }
 
 /// JavaScript that delivers an event to `window.ferron.on` listeners.

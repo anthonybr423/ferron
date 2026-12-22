@@ -366,11 +366,22 @@ Node.js is used only by the development CLI. **Your packaged application runs wi
 | --- | --- |
 | `ferron init` | Create a starter project |
 | `ferron init --no-config` | Scaffold without `config.toml` |
-| `ferron dev` | Compile and open your application |
+| `ferron init --template <name>` | Start from `vanilla`, `react`, `vue` or `svelte` |
+| `ferron dev` | Compile and open your application, reloading it when HTML/CSS/JS files change |
 | `ferron build` | Build the portable app and Windows installer |
 | `ferron test` | Run Rust tests |
 | `ferron --help` | Display command help |
 | `ferron --version` | Display the CLI version |
+
+### Hot reload
+
+`ferron dev` sets `FERRON_DEV=1`. In debug builds the runtime then polls your project folder (HTML, CSS, JS, JSON and image files; `config`, `target`, `node_modules` and `.git` are ignored) and reloads every window when something changes. Release builds never start the watcher.
+
+### Templates and TypeScript types
+
+`ferron init --template vanilla|react|vue|svelte` writes a minimal `index.html`. The framework templates import ES modules from `esm.sh` (network required) and add a matching `csp` to `config.toml`; the Svelte template compiles its component in the browser.
+
+`ferron init` also copies `ferron.d.ts` (types for `window.ferron`: typed `invoke` for every built-in method, `on`, `off`, `platform`) and a `jsconfig.json` that includes it, so editors autocomplete `window.ferron`.
 
 ## Distribution
 

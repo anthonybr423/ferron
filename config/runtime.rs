@@ -117,6 +117,16 @@ impl Runtime {
             context_menu: self.native.has_context_menu(),
         };
 
+        if crate::watch::enabled() {
+            let proxy = proxy.clone();
+            crate::watch::watch(
+                web.root.clone(),
+                std::time::Duration::from_millis(500),
+                move || proxy.send_event(UiEvent::Reload).is_ok(),
+            );
+            println!("Hot reload watching {}", web.root.display());
+        }
+
         let mut windows: HashMap<WindowId, WindowEntry> = HashMap::new();
         let first = create_window(
             &event_loop,
@@ -154,6 +164,11 @@ impl Runtime {
                     if windows.is_empty() {
                         shutdown(&server);
                         *control_flow = ControlFlow::Exit;
+                    }
+                }
+                Event::UserEvent(UiEvent::Reload) => {
+                    for entry in windows.values() {
+                        let _ = entry.webview.evaluate_script("location.reload();");
                     }
                 }
                 Event::UserEvent(UiEvent::Emit { event, payload }) => {

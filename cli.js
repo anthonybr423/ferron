@@ -8,11 +8,11 @@ const framework = __dirname;
 const project = process.cwd();
 const command = process.argv[2];
 
-function cargo(args) {
+function cargo(args, env = {}) {
   const result = spawnSync(
     process.platform === 'win32' ? 'cargo.exe' : 'cargo',
     args,
-    { cwd: project, stdio: 'inherit' },
+    { cwd: project, stdio: 'inherit', env: { ...process.env, ...env } },
   );
 
   if (result.error) {
@@ -34,7 +34,43 @@ function copyTemplateFile(file) {
   }
 }
 
+const TEMPLATES = ['vanilla', 'react', 'vue', 'svelte'];
+const CDN_CSP =
+  "default-src 'self'; script-src 'self' 'unsafe-inline' blob: https://esm.sh; " +
+  "style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; " +
+  "connect-src 'self' https://esm.sh; object-src 'none'; base-uri 'none'; " +
+  "frame-ancestors 'none'; form-action 'none'";
+
+function option(name) {
+  const args = process.argv.slice(3);
+  const index = args.findIndex((arg) => arg === name || arg.startsWith(`${name}=`));
+  if (index === -1) return undefined;
+  if (args[index].includes('=')) return args[index].split('=').slice(1).join('=');
+  return args[index + 1];
+}
+
+function templateName() {
+  const name = option('--template');
+  if (name === undefined) {
+    if (process.argv.includes('--template')) throw new Error('--template needs a value');
+    return null;
+  }
+  if (!TEMPLATES.includes(name)) {
+    throw new Error(`Unknown template "${name}". Available: ${TEMPLATES.join(', ')}`);
+  }
+  return name;
+}
+
+function writeIfMissing(file, content) {
+  const destination = path.join(project, file);
+  if (!fs.existsSync(destination)) {
+    fs.writeFileSync(destination, content);
+    console.log(`Created ${file}`);
+  }
+}
+
 function init() {
+  const template = templateName();
   const runtime = path.join(framework, 'config');
   const destination = path.join(project, 'config');
   if (fs.existsSync(destination)) {
@@ -46,8 +82,23 @@ function init() {
     filter: (source) => !path.relative(runtime, source).startsWith(`target${path.sep}`),
   });
   copyTemplateFile('main.rs');
-  copyTemplateFile('index.html');
-  if (!process.argv.includes('--no-config')) copyTemplateFile('config.toml');
+  if (template) {
+    writeIfMissing(
+      'index.html',
+      fs.readFileSync(path.join(framework, 'template', 'templates', template, 'index.html'), 'utf8'),
+    );
+  } else {
+    copyTemplateFile('index.html');
+  }
+  copyTemplateFile('ferron.d.ts');
+  copyTemplateFile('jsconfig.json');
+  if (!process.argv.includes('--no-config')) {
+    let toml = fs.readFileSync(path.join(framework, 'template', 'config.toml'), 'utf8');
+    if (template && template !== 'vanilla') {
+      toml = `${toml.trimEnd()}\n# Allows the ES modules imported from esm.sh by this template.\ncsp = ${JSON.stringify(CDN_CSP)}\n`;
+    }
+    writeIfMissing('config.toml', toml);
+  }
 
   const packagePath = path.join(project, 'package.json');
   if (fs.existsSync(packagePath)) {
@@ -74,7 +125,7 @@ function dev() {
     'config/Cargo.toml',
     '--bin',
     'ferron',
-  ]);
+  ], { FERRON_DEV: '1' });
 }
 
 function build() {
@@ -103,10 +154,21 @@ function help() {
   console.log(`Ferron ${require('./package.json').version}
 
 Usage:
-  ferron init [--no-config]  Create a starter project
-  ferron dev                 Start the application
+  ferron init [options]      Create a starter project
+  ferron dev                 Start the application with hot reload
   ferron build               Build the app and Windows installer
   ferron test                Run Rust tests
+  ferron --version, -v       Print the CLI version
+  ferron --help, -h          Show this help
+
+Options for init:
+  --template <name>          vanilla | react | vue | svelte (default: empty page)
+  --no-config                Do not create config.toml
+
+Notes:
+  dev reloads the window when HTML/CSS/JS files change (debug builds only).
+  react/vue/svelte templates load ES modules from esm.sh and need network access.
+  init also copies ferron.d.ts with types for window.ferron.
 
 Requirements:
   Node.js 18 or newer

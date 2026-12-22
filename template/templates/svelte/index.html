@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>App</title>
+  <style>body { font-family: system-ui, sans-serif; margin: 2rem; }</style>
+  <script type="importmap">
+    {
+      "imports": {
+        "svelte": "https://esm.sh/svelte@5.14.0",
+        "svelte/": "https://esm.sh/svelte@5.14.0/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module">
+    import { mount } from 'svelte';
+    import { compile } from 'svelte/compiler';
+
+    // The component is compiled in the browser; no build step is needed.
+    const source = `
+      <script>
+        let message = $state('');
+        async function greet() {
+          const result = await window.ferron.invoke('app.greet', { name: 'Svelte' });
+          message = result.message;
+        }
+      <\/script>
+      <main>
+        <h1>Ferron + Svelte</h1>
+        <button onclick={greet}>Call Rust</button>
+        <p>{message}</p>
+      </main>`;
+
+    const { js } = compile(source, { filename: 'App.svelte', generate: 'client' });
+    const url = URL.createObjectURL(new Blob([js.code], { type: 'text/javascript' }));
+    const { default: App } = await import(url);
+    mount(App, { target: document.getElementById('app') });
+  </script>
+</body>
+</html>
