@@ -1,4 +1,5 @@
 pub mod app;
+pub mod bundle;
 pub mod ipc;
 pub mod menu;
 pub mod notification;

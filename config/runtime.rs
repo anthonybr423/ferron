@@ -1,7 +1,5 @@
 use std::{
     collections::HashMap,
-    fs::File,
-    io::BufReader,
     path::{Path, PathBuf},
 };
 
@@ -587,28 +585,12 @@ fn emit(webview: &WebView, name: &str, detail: &Value) {
 }
 
 fn load_icon(path: &Path) -> crate::error::Result<Icon> {
-    let file = File::open(path).map_err(|source| crate::error::Error::IconRead {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let icon = ico::IconDir::read(BufReader::new(file)).map_err(|source| {
-        crate::error::Error::IconParse {
-            path: path.to_path_buf(),
-            source,
-        }
-    })?;
-    let entry = icon
-        .entries()
-        .iter()
-        .max_by_key(|entry| entry.width() * entry.height())
-        .ok_or_else(|| crate::error::Error::IconEmpty(path.to_path_buf()))?;
-    let image = entry
-        .decode()
-        .map_err(|source| crate::error::Error::IconParse {
+    let image =
+        crate::bundle::load_rgba(path).map_err(|source| crate::error::Error::IconParse {
             path: path.to_path_buf(),
             source,
         })?;
-    Icon::from_rgba(image.rgba_data().to_vec(), image.width(), image.height()).map_err(|source| {
+    Icon::from_rgba(image.data, image.width, image.height).map_err(|source| {
         crate::error::Error::IconDecode {
             path: path.to_path_buf(),
             source,

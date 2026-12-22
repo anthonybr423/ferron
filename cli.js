@@ -10,7 +10,7 @@ const command = process.argv[2];
 
 function cargo(args, env = {}) {
   const result = spawnSync(
-    process.platform === 'win32' ? 'cargo.exe' : 'cargo',
+    'cargo',
     args,
     { cwd: project, stdio: 'inherit', env: { ...process.env, ...env } },
   );
@@ -114,7 +114,7 @@ function init() {
 
   console.log('\nFerron project created.');
   console.log('Run npm run dev to start the application.');
-  console.log('Run npm run build to create the app and installer.');
+  console.log('Run npm run build to create the app and installer/package.');
   return 0;
 }
 
@@ -128,7 +128,41 @@ function dev() {
   ], { FERRON_DEV: '1' });
 }
 
+const TARGETS = { win32: 'windows', linux: 'linux', darwin: 'macos' };
+const TARGET_ALIASES = { windows: 'windows', win32: 'windows', linux: 'linux', macos: 'macos', darwin: 'macos' };
+
+function targetOption() {
+  const index = process.argv.findIndex((arg) => arg === '--target' || arg.startsWith('--target='));
+  if (index === -1) return undefined;
+  const arg = process.argv[index];
+  const value = arg.includes('=') ? arg.split('=')[1] : process.argv[index + 1];
+  const target = TARGET_ALIASES[value];
+  if (!target) {
+    throw new Error(`Unknown --target '${value ?? ''}'. Use windows, linux or macos.`);
+  }
+  return target;
+}
+
+function hasTool(tool, args = ['--version']) {
+  const result = spawnSync(tool, args, { stdio: 'ignore' });
+  return !result.error;
+}
+
 function build() {
+  const host = TARGETS[process.platform];
+  if (!host) {
+    throw new Error(`Unsupported platform: ${process.platform}`);
+  }
+  const target = targetOption() ?? host;
+  if (target !== host) {
+    throw new Error(
+      `Cannot build the ${target} package on ${host}. Native packaging must run on a ${target} machine.`,
+    );
+  }
+  if (target === 'linux' && !hasTool('dpkg-deb')) {
+    throw new Error('dpkg-deb was not found. Install it (sudo apt install dpkg) to build the .deb package.');
+  }
+
   const status = cargo([
     'build',
     '--release',
@@ -143,6 +177,9 @@ function build() {
     'config/Cargo.toml',
     '--bin',
     'ferron-package',
+    '--',
+    '--target',
+    target,
   ]);
 }
 
@@ -156,7 +193,8 @@ function help() {
 Usage:
   ferron init [options]      Create a starter project
   ferron dev                 Start the application with hot reload
-  ferron build               Build the app and Windows installer
+  ferron build [--target t]  Package the app for this OS (windows: NSIS installer,
+                             linux: .deb, macos: .app); t = windows|linux|macos
   ferron test                Run Rust tests
   ferron --version, -v       Print the CLI version
   ferron --help, -h          Show this help

@@ -96,9 +96,11 @@ fn config_path() -> Option<PathBuf> {
 }
 
 pub(crate) fn icon_path() -> PathBuf {
-    executable_directory()
-        .map(|directory| directory.join("icon.ico"))
-        .filter(|path| path.is_file())
+    let directory = executable_directory();
+    ["icon.ico", "icon.png"]
+        .into_iter()
+        .filter_map(|name| directory.as_ref().map(|directory| directory.join(name)))
+        .find(|path| path.is_file())
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("icon.ico"))
 }
 
