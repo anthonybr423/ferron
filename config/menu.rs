@@ -374,8 +374,7 @@ fn native_request(window: WindowId, method: &str, params: serde_json::Value) -> 
 #[cfg(target_os = "windows")]
 fn attach_to_window(menu: &NativeMenu, window: &Window) -> Result<()> {
     use tao::platform::windows::WindowExtWindows;
-    unsafe { menu.init_for_hwnd(window.hwnd()) }
-        .map_err(|error| Error::Menu(error.to_string()))
+    unsafe { menu.init_for_hwnd(window.hwnd()) }.map_err(|error| Error::Menu(error.to_string()))
 }
 
 #[cfg(target_os = "macos")]
