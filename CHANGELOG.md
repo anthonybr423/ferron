@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+### Added
+- App lifecycle hooks and single instance lock, global shortcuts, secure storage, theme, screen and file-drop events.
+- Cross-platform packaging (`ferron build --target`), hot reload in `ferron dev` and `ferron init --template`.
 
 ### Added
 - GitHub Actions workflow running `cargo fmt --check`, `clippy -D warnings` and `cargo test --lib` on Windows and Linux, plus a CLI smoke test.
