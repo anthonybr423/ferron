@@ -7,6 +7,7 @@ pub use serde_json;
 
 mod config;
 mod error;
+mod lifecycle;
 mod native;
 mod runtime;
 mod server;

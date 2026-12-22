@@ -296,6 +296,24 @@ stop(); // on() also returns an unsubscribe function
 
 `app::emit` is safe to call from any thread and returns `false` if the app is not running yet.
 
+### App lifecycle
+
+```rust
+use ferron::app;
+
+if !app::request_single_instance_lock() {
+    return; // another instance is running and was notified
+}
+app::on_second_instance(|argv| println!("second instance: {argv:?}"));
+app::on_before_quit(|| true);          // return false to cancel the quit
+app::on_will_quit(|| println!("bye")); // quit can no longer be cancelled
+app::on_window_all_closed(|| { app::quit(); }); // opt out of the automatic exit
+app::quit();
+app::is_ready(); // true once the event loop is running
+```
+
+Without an `on_window_all_closed` callback the app quits when the last window closes. The second instance sends its argv over a loopback socket protected by a random token stored in a lock file. In JS: `ferron.on('second-instance', ({ argv }) => ...)`, `ferron.on('before-quit', ...)` and `ferron.on('will-quit', ...)`.
+
 ## Architecture
 
 ```text

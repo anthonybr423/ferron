@@ -37,6 +37,7 @@ pub(crate) enum UiEvent {
         request: IpcRequest,
     },
     Emit { event: String, payload: Value },
+    Quit,
 }
 
 /// JavaScript that delivers an event to `window.ferron.on` listeners.
