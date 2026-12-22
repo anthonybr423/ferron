@@ -152,6 +152,7 @@ impl Runtime {
         let security = self.config.security.clone();
         let identifier = self.config.identifier.clone();
         let server = self.server;
+        crate::lifecycle::set_ready();
         event_loop.run(move |event, target, control_flow| {
             *control_flow = ControlFlow::Wait;
             match event {
@@ -161,8 +162,15 @@ impl Runtime {
                     ..
                 } => {
                     windows.remove(&window_id);
-                    if windows.is_empty() {
-                        shutdown(&server);
+                    if windows.is_empty()
+                        && crate::lifecycle::window_all_closed()
+                        && quit_app(&server, &windows)
+                    {
+                            *control_flow = ControlFlow::Exit;
+                        }
+                }
+                Event::UserEvent(UiEvent::Quit) => {
+                    if quit_app(&server, &windows) {
                         *control_flow = ControlFlow::Exit;
                     }
                 }
@@ -227,10 +235,12 @@ impl Runtime {
                             );
                         }
                         windows.remove(&id);
-                        if windows.is_empty() {
-                            shutdown(&server);
-                            *control_flow = ControlFlow::Exit;
-                        }
+                        if windows.is_empty()
+                        && crate::lifecycle::window_all_closed()
+                        && quit_app(&server, &windows)
+                    {
+                                *control_flow = ControlFlow::Exit;
+                            }
                         return;
                     }
                     let response = if request.method == "window.open" {
@@ -271,6 +281,21 @@ impl Runtime {
             }
         });
     }
+}
+
+/// Runs the quit sequence; false means a `before-quit` callback cancelled it.
+fn quit_app(server: &Option<Server>, windows: &HashMap<WindowId, WindowEntry>) -> bool {
+    for entry in windows.values() {
+        let _ = entry.webview.evaluate_script(&emit_script("before-quit", &Value::Null));
+    }
+    if !crate::lifecycle::begin_quit() {
+        return false;
+    }
+    for entry in windows.values() {
+        let _ = entry.webview.evaluate_script(&emit_script("will-quit", &Value::Null));
+    }
+    shutdown(server);
+    true
 }
 
 fn shutdown(server: &Option<Server>) {

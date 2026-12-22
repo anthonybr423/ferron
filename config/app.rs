@@ -25,6 +25,17 @@ pub fn emit(event: &str, payload: Value) -> bool {
     })
 }
 
+pub use crate::lifecycle::{
+    is_ready, on_before_quit, on_second_instance, on_will_quit, on_window_all_closed,
+    request_single_instance_lock,
+};
+
+/// Requests a quit; `on_before_quit` callbacks may cancel it.
+pub fn quit() -> bool {
+    let proxy = PROXY.lock().ok().and_then(|guard| guard.clone());
+    proxy.is_some_and(|proxy| proxy.send_event(UiEvent::Quit).is_ok())
+}
+
 pub(crate) fn set_proxy(proxy: EventLoopProxy<UiEvent>) {
     if let Ok(mut guard) = PROXY.lock() {
         *guard = Some(proxy);
