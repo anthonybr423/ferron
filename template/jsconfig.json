@@ -1,0 +1,4 @@
+{
+  "compilerOptions": { "checkJs": false, "target": "ES2022", "module": "ES2022" },
+  "include": ["*.js", "ferron.d.ts"]
+}
