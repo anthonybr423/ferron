@@ -1,4 +1,9 @@
-use std::{collections::HashMap, fs::File, io::BufReader, path::{Path, PathBuf}};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::BufReader,
+    path::{Path, PathBuf},
+};
 
 use serde_json::{Value, json};
 use tao::{
@@ -21,7 +26,6 @@ use crate::{
 const START_URL: &str = "http://ferron.localhost/";
 #[cfg(not(windows))]
 const START_URL: &str = "ferron://app/";
-
 
 struct WindowEntry {
     window: Window,
@@ -154,17 +158,23 @@ impl Runtime {
                 }
                 Event::UserEvent(UiEvent::Emit { event, payload }) => {
                     for entry in windows.values() {
-                        let _ = entry.webview.evaluate_script(&emit_script(&event, &payload));
+                        let _ = entry
+                            .webview
+                            .evaluate_script(&emit_script(&event, &payload));
                     }
                 }
-                Event::UserEvent(UiEvent::Request { request, .. }) if request.method == "native.menu" => {
+                Event::UserEvent(UiEvent::Request { request, .. })
+                    if request.method == "native.menu" =>
+                {
                     let id = request.params["id"].as_str().unwrap_or_default();
                     native.dispatch_menu(id);
                     for entry in windows.values() {
                         emit(&entry.webview, "ferron:menu", &request.params);
                     }
                 }
-                Event::UserEvent(UiEvent::Request { request, .. }) if request.method == "native.tray" => {
+                Event::UserEvent(UiEvent::Request { request, .. })
+                    if request.method == "native.tray" =>
+                {
                     let kind = request.params["event"].as_str().unwrap_or_default();
                     native.dispatch_tray(kind);
                     for entry in windows.values() {
@@ -227,7 +237,14 @@ impl Runtime {
                             ),
                         }
                     } else if let Some(entry) = windows.get(&id) {
-                        handle_request(entry, &request, &app_info, server.as_ref(), &identifier, &native)
+                        handle_request(
+                            entry,
+                            &request,
+                            &app_info,
+                            server.as_ref(),
+                            &identifier,
+                            &native,
+                        )
                     } else {
                         return;
                     };
@@ -326,9 +343,7 @@ fn handle_request(
         "notification.show" => match Notification::from_params(params) {
             Ok(notification) => match notification.show() {
                 Ok(()) => IpcResponse::success(id, Value::Null),
-                Err(error) => {
-                    IpcResponse::failure(id, "notification_failed", error.to_string())
-                }
+                Err(error) => IpcResponse::failure(id, "notification_failed", error.to_string()),
             },
             Err(message) => IpcResponse::failure(id, "invalid_params", message),
         },
@@ -359,6 +374,10 @@ fn merge_window_config(base: &WindowConfig, overrides: &Value) -> Result<WindowC
     let mut merged = serde_json::to_value(base).map_err(|error| error.to_string())?;
     if let (Some(target), Some(source)) = (merged.as_object_mut(), overrides.as_object()) {
         for (key, value) in source {
+            // A renderer must not be able to turn devtools on for itself.
+            if key == "devtools" {
+                continue;
+            }
             target.insert(key.clone(), value.clone());
         }
     }
@@ -594,12 +613,24 @@ mod tests {
     }
 
     #[test]
+    fn open_options_cannot_enable_devtools() {
+        let base = WindowConfig {
+            devtools: false,
+            ..WindowConfig::default()
+        };
+        let merged = merge_window_config(&base, &json!({"devtools": true})).unwrap();
+        assert!(!merged.devtools);
+    }
+
+    #[test]
     fn navigation_is_limited_to_the_app_origin() {
         assert!(is_internal_url("ferron://app/index.html"));
         assert!(is_internal_url("http://ferron.localhost/"));
         assert!(!is_internal_url("http://127.0.0.1:3000/"));
         assert!(!is_internal_url("https://evil.com/"));
         assert!(!is_internal_url("ferron://app.evil.com/"));
+        assert!(!is_internal_url("http://ferron.localhost.evil.com/"));
+        assert!(!is_internal_url("http://ferron.localhost@evil.com/"));
     }
 
     #[test]
@@ -618,6 +649,16 @@ mod tests {
         assert!(ok.headers().contains_key("Content-Security-Policy"));
         let bad = protocol_response(dir.path(), &html, "x", "GET", "ferron://app/../secret");
         assert_eq!(bad.status(), 403);
+        for uri in [
+            "ferron://app/%2e%2e/secret",
+            "ferron://app/..%2fsecret",
+            "ferron://app/a/../../secret",
+            "ferron://app/..%5csecret",
+            "ferron://app/C:/Windows/win.ini",
+        ] {
+            let r = protocol_response(dir.path(), &html, "x", "GET", uri);
+            assert_eq!(r.status(), 403, "{uri}");
+        }
         let post = protocol_response(dir.path(), &html, "x", "POST", "ferron://app/");
         assert_eq!(post.status(), 405);
     }
