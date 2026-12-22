@@ -1,6 +1,9 @@
 use std::{collections::HashMap, fs::File, io::BufReader, str::FromStr, sync::Arc};
 
-use tao::{event_loop::EventLoopProxy, window::{Window, WindowId}};
+use tao::{
+    event_loop::EventLoopProxy,
+    window::{Window, WindowId},
+};
 use tray_icon::{
     MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{
@@ -124,7 +127,9 @@ impl Menu {
                     ..
                 } => {
                     Accelerator::from_str(accelerator).map_err(|error| {
-                        Error::Menu(format!("invalid accelerator `{accelerator}` on `{id}`: {error}"))
+                        Error::Menu(format!(
+                            "invalid accelerator `{accelerator}` on `{id}`: {error}"
+                        ))
                     })?;
                 }
                 Entry::Submenu { menu, .. } => menu.validate()?,
@@ -240,10 +245,6 @@ pub(crate) struct NativeHandles {
 }
 
 impl NativeUi {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.menu.is_none() && self.context_menu.is_none() && self.tray.is_none()
-    }
-
     pub(crate) fn has_context_menu(&self) -> bool {
         self.context_menu.is_some()
     }
@@ -373,7 +374,7 @@ fn native_request(window: WindowId, method: &str, params: serde_json::Value) -> 
 #[cfg(target_os = "windows")]
 fn attach_to_window(menu: &NativeMenu, window: &Window) -> Result<()> {
     use tao::platform::windows::WindowExtWindows;
-    unsafe { menu.init_for_hwnd(window.hwnd() as isize) }
+    unsafe { menu.init_for_hwnd(window.hwnd()) }
         .map_err(|error| Error::Menu(error.to_string()))
 }
 
@@ -393,7 +394,7 @@ fn attach_to_window(_menu: &NativeMenu, _window: &Window) -> Result<()> {
 fn show_context_menu(menu: &NativeMenu, window: &Window) -> bool {
     use tao::platform::windows::WindowExtWindows;
     use tray_icon::menu::ContextMenu;
-    unsafe { menu.show_context_menu_for_hwnd(window.hwnd() as isize, None) }
+    unsafe { menu.show_context_menu_for_hwnd(window.hwnd(), None) }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -459,14 +460,22 @@ mod tests {
         let menu = Menu::new().item("About", "  ", "about");
         assert!(matches!(
             &menu.entries[0],
-            Entry::Item { accelerator: None, .. }
+            Entry::Item {
+                accelerator: None,
+                ..
+            }
         ));
     }
 
     #[test]
     fn valid_accelerators_pass_validation() {
         assert!(sample().validate().is_ok());
-        assert!(Menu::new().item("Quit", "Ctrl+Q", "quit").validate().is_ok());
+        assert!(
+            Menu::new()
+                .item("Quit", "Ctrl+Q", "quit")
+                .validate()
+                .is_ok()
+        );
     }
 
     #[test]
