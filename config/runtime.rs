@@ -20,6 +20,7 @@ use crate::{
     menu::{NativeHandles, NativeUi, context_menu_script},
     notification::Notification,
     server::{self, Server},
+    system,
 };
 
 #[cfg(windows)]
@@ -177,6 +178,17 @@ impl Runtime {
                 Event::UserEvent(UiEvent::Reload) => {
                     for entry in windows.values() {
                         let _ = entry.webview.evaluate_script("location.reload();");
+                    }
+                }
+                Event::WindowEvent {
+                    event: WindowEvent::ThemeChanged(theme),
+                    ..
+                } => {
+                    let payload = json!({ "theme": system::theme_name(theme) });
+                    for entry in windows.values() {
+                        let _ = entry
+                            .webview
+                            .evaluate_script(&emit_script("theme-changed", &payload));
                     }
                 }
                 Event::UserEvent(UiEvent::Emit { event, payload }) => {
@@ -379,6 +391,18 @@ fn handle_request(
             center_window(window);
             IpcResponse::success(id, Value::Null)
         }
+        "theme.get" => IpcResponse::success(id, json!(system::theme_name(window.theme()))),
+        "screen.getPrimaryDisplay" => match window.primary_monitor() {
+            Some(monitor) => IpcResponse::success(id, system::display_json(&monitor, true)),
+            None => IpcResponse::failure(id, "native_error", "no primary display"),
+        },
+        "screen.getAllDisplays" => IpcResponse::success(
+            id,
+            json!(system::all_displays(
+                window.available_monitors(),
+                window.primary_monitor()
+            )),
+        ),
         "menu.context" => IpcResponse::success(id, json!(native.show_context_menu(window))),
         "notification.show" => match Notification::from_params(params) {
             Ok(notification) => match notification.show() {
@@ -487,6 +511,7 @@ fn create_window(
 
     let window_id = window.id();
     let proxy = proxy.clone();
+    let drop_proxy = proxy.clone();
     let origin = web.origin.clone();
     let (root, html, csp) = (web.root.clone(), web.html.clone(), web.csp.clone());
     let mut builder = WebViewBuilder::new()
@@ -505,6 +530,17 @@ fn create_window(
         })
         .with_navigation_handler(move |url| {
             is_internal_url(&url) || origin.as_deref().is_some_and(|o| url.starts_with(o))
+        })
+        .with_drag_drop_handler(move |event| {
+            if let wry::DragDropEvent::Drop { paths, .. } = event {
+                let paths: Vec<_> = paths.iter().map(|p| p.to_string_lossy()).collect();
+                let _ = drop_proxy.send_event(UiEvent::Emit {
+                    event: "file-drop".into(),
+                    payload: json!({ "paths": paths }),
+                });
+            }
+            // Never let the webview navigate to a dropped file.
+            true
         })
         .with_ipc_handler(move |request| {
             match serde_json::from_str::<IpcRequest>(request.body()) {

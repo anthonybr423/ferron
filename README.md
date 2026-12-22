@@ -294,6 +294,14 @@ try {
 | `shell.showItemInFolder` | Reveal an existing absolute path in the file manager |
 | `app.getPath` | Param `name`: `userData`, `documents`, `temp`, `appData`, `home` or `downloads` (`userData` is derived from `identifier`) |
 | `clipboard.readText` / `clipboard.writeText` | Read the clipboard text, or write `{ text }` |
+| `shortcut.register` / `shortcut.unregister` / `shortcut.isRegistered` | Global shortcuts. Param `accelerator` (e.g. `Ctrl+Shift+K`, at least one modifier required). Pressing one fires the JS event `shortcut` with `{ accelerator }` |
+| `theme.get` | Returns `"light"` or `"dark"`. The `theme-changed` event fires with `{ theme }` when the OS theme changes |
+| `screen.getPrimaryDisplay` / `screen.getAllDisplays` | `{ name, primary, scaleFactor, bounds: { x, y, width, height } }` (physical pixels) for one or all monitors |
+| `secure.set` / `secure.get` / `secure.delete` | OS keyring storage (Credential Manager, Keychain, Secret Service) namespaced by `identifier`. Params `key` and, for `set`, `value` (max 1024 chars). `get` returns `null` when missing |
+
+Files dropped onto the window fire the JS event `file-drop` with `{ paths: [...] }`; the webview never navigates to dropped files.
+
+Like every native method, these must be listed in `[security] allowed_methods` to be callable.
 
 All native parameters are validated in Rust, and no shell command line is ever built from renderer input.
 

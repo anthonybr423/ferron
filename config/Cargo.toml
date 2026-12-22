@@ -31,6 +31,8 @@ thiserror = "2.0"
 toml = "0.9"
 tray-icon = "0.28.0"
 wry = "0.58"
+global-hotkey = "0.11.0"
+keyring = "4.2.0"
 
 [dev-dependencies]
 tempfile = "3.23"

@@ -12,6 +12,7 @@ mod native;
 mod runtime;
 mod server;
 mod watch;
+mod system;
 
 use std::path::Path;
 
