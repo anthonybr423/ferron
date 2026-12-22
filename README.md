@@ -152,6 +152,30 @@ win.title("My app").frame(false).always_on_top(true).center(true);
 
 Available setters: `title`, `position`, `center`, `frame`, `transparent`, `always_on_top`, `fullscreen`, `show`, `skip_taskbar`, `resizable`.
 
+Native UI is declared on the window as well:
+
+```rust
+use ferron::menu::{Menu, Tray};
+
+let menu = Menu::new()
+    .submenu("File", Menu::new().item("Quit", "Ctrl+Q", "quit").on_click("quit", || std::process::exit(0)));
+win.set_menu(menu);                 // application menu bar
+win.set_context_menu(Menu::new().item("Reload", "", "reload"));  // right-click menu
+win.set_tray(Tray::new().tooltip("My app").on_click(|| println!("tray clicked")));
+```
+
+`Menu` offers `item(label, accelerator, id)`, `disabled_item(label, id)`, `separator()`, `submenu(label, menu)` and `on_click(id, callback)`. `Tray` offers `tooltip`, `menu`, `on_click` and `on_double_click`; it uses `icon.ico`. Menu and tray activity is also delivered to JavaScript as `ferron:menu` and `ferron:tray` DOM events (`event.detail`).
+
+### Notifications
+
+```rust
+use ferron::notification::Notification;
+
+Notification::new("Done").body("Export finished").show().ok();
+```
+
+From JavaScript use `notification.show` with `{ title, body }`.
+
 ### Create a window
 
 ```rust
@@ -178,7 +202,7 @@ win.load_file("interface/home.html");
 app::when_ready(create_window);
 ```
 
-Ferron starts the local Rust server, creates the native window and WebView, and manages the application lifecycle.
+Ferron creates the native window and WebView, serves your files through the in-process `ferron://app/` protocol (`http://ferron.localhost/` on Windows) and manages the application lifecycle. Requests that try to leave the project folder (`..`, encoded separators, absolute or drive paths) are answered with `403`.
 
 ## Configuration without friction
 
@@ -209,9 +233,18 @@ show = true            # false = create hidden
 skip_taskbar = false
 
 [server]
+# Legacy TCP server. Disabled by default: files are served via ferron://app.
+enabled = false
 host = "127.0.0.1"
 port = 3000
+
+[security]
+# IPC methods the renderer may call; everything else gets "permission_denied".
+allowed_methods = ["app.info", "app.greet", "window.minimize", "window.maximize", "window.restore", "window.isMaximized", "window.hide", "window.show", "window.focus", "window.setAlwaysOnTop", "window.setTitle", "window.setSize", "window.center", "window.open", "window.close"]
+csp = "default-src 'self'; ..."   # Content-Security-Policy sent with every file
 ```
+
+> `[window]` also accepts `devtools`, `x`, `y`, `center`, `frame`, `transparent`, `always_on_top`, `fullscreen`, `show` and `skip_taskbar`. Unknown keys are rejected.
 
 > Set `port = 0` to let the operating system select a free port automatically.
 
@@ -249,7 +282,9 @@ try {
 | `window.setSize` | `{ width, height }` |
 | `window.center` | Center the window on its monitor |
 | `window.setAlwaysOnTop` | `{ value }` |
-| `window.open` | Open an extra window; accepts any `[window]` option (e.g. `{ width, height, title, frame }`) and returns its id |
+| `window.open` | Open an extra window; accepts any `[window]` option except `devtools` (e.g. `{ width, height, title, frame }`) and returns its id |
+| `notification.show` | `{ title, body }` desktop notification |
+| `menu.context` | Show the Rust context menu at the cursor |
 | `window.close` | Close the current window; the app exits when the last window closes |
 | `dialog.openFile` | Open dialog. Params: `title`, `defaultPath`, `filters: [{name, extensions}]`, `multiple`, `directory`. Returns `{canceled, paths}` |
 | `dialog.saveFile` | Save dialog. Params: `title`, `defaultPath`, `defaultName`, `filters`. Returns `{canceled, path}` |
@@ -262,9 +297,11 @@ try {
 
 All native parameters are validated in Rust, and no shell command line is ever built from renderer input.
 
+> **Allowlist.** Only the methods listed in `[security] allowed_methods` can be called from the page. The default list covers `app.*` and `window.*` only. To use `dialog.*`, `shell.*`, `clipboard.*`, `app.getPath`, `notification.show`, `menu.context` or your own `ipc::handle` methods, add them to `allowed_methods`. Calls to anything else reject with `error.code === 'permission_denied'`. Windows opened with `window.open` cannot enable `devtools`.
+
 ### Custom handlers (Rust)
 
-Register handlers before `app::when_ready`. They are checked before the built-in methods.
+Register handlers before `app::when_ready`. They are checked before the built-in methods (and still need to be in `allowed_methods`).
 
 ```rust
 use ferron::ipc;
@@ -296,6 +333,8 @@ stop(); // on() also returns an unsubscribe function
 
 `app::emit` is safe to call from any thread and returns `false` if the app is not running yet.
 
+See [docs/API.md](docs/API.md) for the complete reference and [CHANGELOG.md](CHANGELOG.md) for release notes.
+
 ## Architecture
 
 ```text
@@ -315,7 +354,7 @@ stop(); // on() also returns an unsubscribe function
                │                 │
                ▼                 ▼
        ┌───────────────┐ ┌──────────────────┐
-       │ Native Window │ │ Local HTTP Server│
+       │ Native Window │ │ ferron:// files  │
        └───────────────┘ └──────────────────┘
 ```
 

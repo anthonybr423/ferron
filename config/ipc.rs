@@ -36,7 +36,10 @@ pub(crate) enum UiEvent {
         window: tao::window::WindowId,
         request: IpcRequest,
     },
-    Emit { event: String, payload: Value },
+    Emit {
+        event: String,
+        payload: Value,
+    },
 }
 
 /// JavaScript that delivers an event to `window.ferron.on` listeners.
@@ -144,5 +147,34 @@ mod tests {
     fn emit_script_encodes_event_and_payload() {
         let script = emit_script("tick", &serde_json::json!({"n": 1}));
         assert_eq!(script, r#"window.__ferronEmit?.("tick", {"n":1});"#);
+    }
+
+    #[test]
+    fn malformed_requests_fail_to_parse() {
+        assert!(serde_json::from_str::<IpcRequest>(r#"{"method":"x"}"#).is_err());
+        assert!(serde_json::from_str::<IpcRequest>("not json").is_err());
+    }
+
+    #[test]
+    fn responses_omit_absent_fields() {
+        let ok = serde_json::to_string(&IpcResponse::success("1".into(), Value::Null)).unwrap();
+        assert!(!ok.contains("error"));
+        let bad = serde_json::to_string(&IpcResponse::failure("1".into(), "c", "m")).unwrap();
+        assert!(!bad.contains("result"));
+    }
+
+    #[test]
+    fn handler_can_be_replaced() {
+        handle("test.replace", |_| Ok(serde_json::json!(1)));
+        handle("test.replace", |_| Ok(serde_json::json!(2)));
+        let request = IpcRequest {
+            id: "1".into(),
+            method: "test.replace".into(),
+            params: Value::Null,
+        };
+        assert_eq!(
+            dispatch(&request).unwrap().result,
+            Some(serde_json::json!(2))
+        );
     }
 }

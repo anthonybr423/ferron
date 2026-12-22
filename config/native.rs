@@ -162,7 +162,8 @@ pub fn validate_external_url(url: &str) -> Result<(), NativeError> {
     match scheme.as_deref() {
         Some("http" | "https") => {
             let rest = url.split_once("://").map(|(_, r)| r).unwrap_or("");
-            if rest.is_empty() || rest.starts_with('/') {
+            let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+            if host.is_empty() || host.starts_with('@') {
                 return Err(invalid("URL has no host"));
             }
             Ok(())
@@ -205,7 +206,8 @@ fn open_path(params: &Value) -> NativeResult {
 fn is_executable_ext(path: &Path) -> bool {
     const BLOCKED: &[&str] = &[
         "exe", "com", "bat", "cmd", "msi", "scr", "ps1", "vbs", "vbe", "js", "jse", "wsf", "hta",
-        "lnk", "pif", "reg", "dll", "sh", "command", "app", "jar", "appimage",
+        "lnk", "pif", "reg", "url", "cpl", "msc", "scf", "gadget", "dll", "sh", "command", "app",
+        "jar", "appimage",
     ];
     path.extension()
         .and_then(|e| e.to_str())
@@ -329,6 +331,9 @@ mod tests {
             "calc.exe",
             "https://",
             "https:///x",
+            "https://?q=1",
+            "https://#frag",
+            "https://@/x",
             "https://a.com && calc",
             "mailto:",
             "",
@@ -372,5 +377,38 @@ mod tests {
     fn executables_are_blocked() {
         assert!(is_executable_ext(Path::new("C:/x/run.EXE")));
         assert!(!is_executable_ext(Path::new("C:/x/doc.pdf")));
+    }
+
+    #[test]
+    fn string_params_reject_nul_and_wrong_types() {
+        assert!(req_str(&json!({"a": "x\0y"}), "a").is_err());
+        assert!(req_str(&json!({"a": null}), "a").is_err());
+        assert_eq!(req_str(&json!({"a": "ok"}), "a").unwrap(), "ok");
+        assert_eq!(opt_str(&json!({}), "a").unwrap(), None);
+    }
+
+    #[test]
+    fn filters_are_validated() {
+        assert!(filters(&json!({})).unwrap().is_empty());
+        assert!(filters(&json!({"filters": "x"})).is_err());
+        assert!(filters(&json!({"filters": [{"name": "a"}]})).is_err());
+        let ok = filters(&json!({"filters": [{"name": "Img", "extensions": ["png", "*"]}]}));
+        assert_eq!(ok.unwrap()[0].1, vec!["png", "*"]);
+    }
+
+    #[test]
+    fn open_path_rejects_missing_and_empty_paths() {
+        assert!(err("shell.openPath", json!({"path": ""})));
+        assert!(err("shell.openPath", json!({})));
+    }
+
+    #[test]
+    fn get_path_rejects_unknown_names() {
+        assert!(err("app.getPath", json!({"name": "../etc"})));
+        assert!(
+            dispatch("dev.x.app", "app.getPath", &json!({"name": "temp"}))
+                .unwrap()
+                .is_ok()
+        );
     }
 }

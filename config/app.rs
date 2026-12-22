@@ -49,7 +49,8 @@ pub fn when_ready(create_window: impl FnOnce() -> BrowserWindow) {
     println!("Serving HTML from {}", window.config.html.display());
     if let Err(error) = Runtime::new(window.config, server)
         .with_native(window.native)
-        .run() {
+        .run()
+    {
         eprintln!("{error}");
         std::process::exit(1);
     }
