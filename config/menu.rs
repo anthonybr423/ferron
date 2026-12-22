@@ -1,6 +1,9 @@
-use std::{collections::HashMap, fs::File, io::BufReader, str::FromStr, sync::Arc};
+use std::{collections::HashMap, str::FromStr, sync::Arc};
 
-use tao::{event_loop::EventLoopProxy, window::{Window, WindowId}};
+use tao::{
+    event_loop::EventLoopProxy,
+    window::{Window, WindowId},
+};
 use tray_icon::{
     MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{
@@ -124,7 +127,9 @@ impl Menu {
                     ..
                 } => {
                     Accelerator::from_str(accelerator).map_err(|error| {
-                        Error::Menu(format!("invalid accelerator `{accelerator}` on `{id}`: {error}"))
+                        Error::Menu(format!(
+                            "invalid accelerator `{accelerator}` on `{id}`: {error}"
+                        ))
                     })?;
                 }
                 Entry::Submenu { menu, .. } => menu.validate()?,
@@ -404,25 +409,11 @@ fn show_context_menu(_menu: &NativeMenu, _window: &Window) -> bool {
 
 fn tray_icon_image() -> Result<tray_icon::Icon> {
     let path = crate::app::icon_path();
-    let file = File::open(&path).map_err(|source| Error::IconRead {
+    let image = crate::bundle::load_rgba(&path).map_err(|source| Error::IconParse {
         path: path.clone(),
         source,
     })?;
-    let directory =
-        ico::IconDir::read(BufReader::new(file)).map_err(|source| Error::IconParse {
-            path: path.clone(),
-            source,
-        })?;
-    let entry = directory
-        .entries()
-        .iter()
-        .max_by_key(|entry| entry.width() * entry.height())
-        .ok_or_else(|| Error::IconEmpty(path.clone()))?;
-    let image = entry.decode().map_err(|source| Error::IconParse {
-        path: path.clone(),
-        source,
-    })?;
-    tray_icon::Icon::from_rgba(image.rgba_data().to_vec(), image.width(), image.height())
+    tray_icon::Icon::from_rgba(image.data, image.width, image.height)
         .map_err(|error| Error::Tray(error.to_string()))
 }
 
@@ -459,14 +450,22 @@ mod tests {
         let menu = Menu::new().item("About", "  ", "about");
         assert!(matches!(
             &menu.entries[0],
-            Entry::Item { accelerator: None, .. }
+            Entry::Item {
+                accelerator: None,
+                ..
+            }
         ));
     }
 
     #[test]
     fn valid_accelerators_pass_validation() {
         assert!(sample().validate().is_ok());
-        assert!(Menu::new().item("Quit", "Ctrl+Q", "quit").validate().is_ok());
+        assert!(
+            Menu::new()
+                .item("Quit", "Ctrl+Q", "quit")
+                .validate()
+                .is_ok()
+        );
     }
 
     #[test]
