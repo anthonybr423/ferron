@@ -575,8 +575,26 @@ fn bridge_script() -> String {
       request.resolve(response.result);
     }}
   }};
+  const listeners = new Map();
+  const off = (event, callback) => {{
+    if (callback === undefined) listeners.delete(event);
+    else listeners.get(event)?.delete(callback);
+  }};
+  const on = (event, callback) => {{
+    if (typeof event !== 'string' || typeof callback !== 'function') {{
+      throw new TypeError('on(event, callback) requires a name and a function');
+    }}
+    if (!listeners.has(event)) listeners.set(event, new Set());
+    listeners.get(event).add(callback);
+    return () => off(event, callback);
+  }};
+  window.__ferronEmit = (event, payload) => {{
+    for (const callback of [...(listeners.get(event) ?? [])]) {{
+      try {{ callback(payload); }} catch (error) {{ console.error(error); }}
+    }}
+  }};
   Object.defineProperty(window, 'ferron', {{
-    value: Object.freeze({{ invoke, platform: {} }}),
+    value: Object.freeze({{ invoke, on, off, platform: {} }}),
   }});
 }})();"#,
         serde_json::to_string(std::env::consts::OS).unwrap_or_else(|_| "\"unknown\"".into())
@@ -586,6 +604,14 @@ fn bridge_script() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bridge_exposes_invoke_events_and_platform() {
+        let script = bridge_script();
+        assert!(script.contains("__ferronEmit"));
+        assert!(script.contains("invoke, on, off, platform"));
+        assert!(script.contains(std::env::consts::OS));
+    }
 
     #[test]
     fn size_requires_positive_dimensions() {
