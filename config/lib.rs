@@ -4,6 +4,7 @@ pub mod ipc;
 pub mod menu;
 pub mod notification;
 pub mod protocol;
+pub mod updater;
 
 pub use serde_json;
 

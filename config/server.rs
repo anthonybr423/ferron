@@ -143,6 +143,9 @@ pub(crate) fn load(root: &Path, html: &Path, target: &str) -> (u16, &'static str
             None => return (403, "text/plain", b"Forbidden".to_vec()),
         }
     };
+    if is_private_resource(root, &path) {
+        return (404, "text/plain", b"File not found".to_vec());
+    }
     match fs::read(&path) {
         Ok(body) => (200, content_type(&path), body),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -150,6 +153,20 @@ pub(crate) fn load(root: &Path, html: &Path, target: &str) -> (u16, &'static str
         }
         Err(_) => (500, "text/plain", b"Internal error".to_vec()),
     }
+}
+
+/// Files in `resources/` that are not web files are for the Rust side only.
+/// Compares canonical paths: Windows accepts several spellings of a folder.
+fn is_private_resource(root: &Path, path: &Path) -> bool {
+    let (Ok(file), Ok(resources)) = (path.canonicalize(), root.join("resources").canonicalize())
+    else {
+        return false;
+    };
+    file.starts_with(resources)
+        && !file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| crate::bundle::is_web_file(&name.to_ascii_lowercase()))
 }
 
 pub(crate) fn safe_path(root: &Path, relative: &str) -> Option<PathBuf> {
@@ -238,6 +255,23 @@ mod tests {
         assert_eq!(load(dir.path(), &html, "/C:/Windows/win.ini").0, 403);
         assert_eq!(load(dir.path(), &html, "/a\\..\\b").0, 403);
         assert_eq!(load(dir.path(), &html, "/missing.js").0, 404);
+    }
+
+    #[test]
+    fn non_web_resources_are_not_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let html = dir.path().join("index.html");
+        fs::create_dir(dir.path().join("resources")).unwrap();
+        for name in ["resources/data.bin", "resources/logo.png"] {
+            fs::write(dir.path().join(name), "x").unwrap();
+        }
+        let status = |target| load(dir.path(), &html, target).0;
+        assert_eq!(status("/resources/data.bin"), 404);
+        assert_eq!(status("/resources/logo.png"), 200);
+        #[cfg(windows)]
+        for target in ["/RESOURCES/data.bin", "/resources./data.bin"] {
+            assert_eq!(status(target), 404, "{target}");
+        }
     }
 
     #[test]

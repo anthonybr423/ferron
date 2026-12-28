@@ -4,10 +4,22 @@ use std::{
     process::Command,
 };
 
-use ferron::bundle::{self, Target};
+use ferron::{
+    bundle::{self, Signing, Target},
+    updater,
+};
 
 fn main() {
-    if let Err(error) = package() {
+    // Prints the key to compile into the app; the private one stays in the variable.
+    let result = if std::env::args().any(|argument| argument == "--public-key") {
+        env_var("FERRON_UPDATE_KEY")
+            .ok_or_else(|| io::Error::other("FERRON_UPDATE_KEY is not set"))
+            .and_then(|seed| updater::public_key(&seed).map_err(io::Error::other))
+            .map(|key| println!("{key}"))
+    } else {
+        package()
+    };
+    if let Err(error) = result {
         eprintln!("Packaging failed: {error}");
         std::process::exit(1);
     }
@@ -18,6 +30,8 @@ fn package() -> std::io::Result<()> {
     let root = manifest.parent().unwrap_or_else(|| Path::new("."));
     let dist = root.join("dist");
     let target = requested_target()?;
+    // Read before building, so a wrong setup fails early.
+    let signing = Signing::from_env(target, env_var)?;
     let meta = project_meta(root)?;
     let project_name = meta.name.clone();
     let executable = format!("{project_name}{}", std::env::consts::EXE_SUFFIX);
@@ -27,6 +41,10 @@ fn package() -> std::io::Result<()> {
     let files = project.web;
     if !files.iter().any(|file| file == Path::new("index.html")) {
         return Err(io::Error::other("index.html was not found in the project"));
+    }
+    // Fails before anything is built.
+    if let Some((seed, base)) = publisher()? {
+        updater::validate_publisher(&seed, &base, &meta.version).map_err(io::Error::other)?;
     }
     check_reserved_names(
         &files,
@@ -48,6 +66,9 @@ fn package() -> std::io::Result<()> {
         &dist.join(&executable),
     )?;
     copy_files(root, &dist, &files)?;
+    if target == Target::Windows {
+        sign(signing.as_ref(), &dist.join(&executable))?;
+    }
     println!("Web files packaged:");
     for file in &files {
         println!("  {}", file.display());
@@ -74,6 +95,9 @@ fn package() -> std::io::Result<()> {
                 fs::write(dist.join("icon.ico"), bundle::encode_ico(&icon_image)?)?;
             }
             build_installer(root, manifest, &meta, &executable, &files, config.is_file())?;
+            let installer = dist.join(format!("{}-setup.exe", meta.name));
+            sign(signing.as_ref(), &installer)?;
+            write_update_manifest(&dist, &meta, &installer)?;
         }
         Target::Linux => {
             if !own_icon("icon.png") {
@@ -87,6 +111,12 @@ fn package() -> std::io::Result<()> {
                 config.is_file(),
                 &icon_image,
             )?;
+            let package = dist.join(bundle::deb_file_name(
+                &meta.name,
+                &meta.version,
+                std::env::consts::ARCH,
+            ));
+            write_update_manifest(&dist, &meta, &package)?;
         }
         Target::MacOs => {
             if !own_icon("icon.png") {
@@ -100,11 +130,120 @@ fn package() -> std::io::Result<()> {
                 config.is_file(),
                 &icon_image,
             )?;
+            sign(
+                signing.as_ref(),
+                &dist.join(bundle::app_bundle_name(&meta.name)),
+            )?;
         }
     }
 
     println!("Application packaged in {}", dist.display());
     println!("Run {}", dist.join(executable).display());
+    Ok(())
+}
+
+fn env_var(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// Signs `file` when a certificate was given; a failure stops the build.
+fn sign(signing: Option<&Signing>, file: &Path) -> io::Result<()> {
+    let Some(signing) = signing else {
+        return Ok(());
+    };
+    let program = match signing {
+        Signing::Identity(_) => PathBuf::from("codesign"),
+        _ => env_var("FERRON_SIGNTOOL").map_or_else(find_signtool, PathBuf::from),
+    };
+    let timestamp = env_var("FERRON_SIGN_TIMESTAMP_URL");
+    if timestamp.is_none() && !matches!(signing, Signing::Identity(_)) {
+        println!(
+            "Warning: without FERRON_SIGN_TIMESTAMP_URL the signature expires with the certificate"
+        );
+    }
+    // The command line is never printed: it may hold the password.
+    let status = self::tool(&program)
+        .args(signing.arguments(timestamp.as_deref(), file))
+        .status()
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("could not start {}: {error}", program.display()),
+            )
+        })?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "could not sign {}",
+            file.display()
+        )));
+    }
+    Ok(())
+}
+
+/// The newest `signtool.exe` of the Windows SDK, or the one in `PATH`.
+fn find_signtool() -> PathBuf {
+    let architecture = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    };
+    env_var("ProgramFiles(x86)")
+        .map(|folder| Path::new(&folder).join("Windows Kits/10/bin"))
+        .and_then(|bin| fs::read_dir(bin).ok())
+        .and_then(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.path().join(architecture).join("signtool.exe"))
+                .filter(|path| path.is_file())
+                .max()
+        })
+        .unwrap_or_else(|| PathBuf::from("signtool"))
+}
+
+fn publisher() -> io::Result<Option<(String, String)>> {
+    match (
+        env_var("FERRON_UPDATE_KEY"),
+        env_var("FERRON_UPDATE_BASE_URL"),
+    ) {
+        (Some(seed), Some(base)) => Ok(Some((seed, base))),
+        (None, None) => Ok(None),
+        _ => Err(io::Error::other(
+            "set both FERRON_UPDATE_KEY and FERRON_UPDATE_BASE_URL",
+        )),
+    }
+}
+
+/// A tool that does not get the secrets of the environment.
+fn tool(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env_remove("FERRON_UPDATE_KEY")
+        .env_remove("FERRON_SIGN_PASSWORD");
+    command
+}
+
+/// Writes the signed update feed when `FERRON_UPDATE_KEY` and
+/// `FERRON_UPDATE_BASE_URL` are set.
+fn write_update_manifest(dist: &Path, meta: &Meta, package: &Path) -> io::Result<()> {
+    let Some((seed, base)) = publisher()? else {
+        return Ok(());
+    };
+    if fs::metadata(package)?.len() > updater::PACKAGE_LIMIT {
+        return Err(io::Error::other(
+            "the package is larger than apps accept as an update",
+        ));
+    }
+    let name = package
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::other("invalid package name"))?;
+    let url = format!("{}/{name}", base.trim_end_matches('/'));
+    let manifest =
+        updater::sign_package(&seed, &meta.name, &meta.version, &url, &fs::read(package)?)
+            .map_err(io::Error::other)?;
+    let output = dist.join(format!("update-{}.json", updater::platform()));
+    fs::write(&output, serde_json::to_vec_pretty(&manifest)?)?;
+    println!("Update feed created at {}", output.display());
     Ok(())
 }
 
@@ -159,7 +298,7 @@ fn make_executable(_path: &Path) -> std::io::Result<()> {
 }
 
 fn require_tool(tool: &str, hint: &str) -> std::io::Result<()> {
-    match Command::new(tool).arg("--version").output() {
+    match self::tool(tool).arg("--version").output() {
         Ok(_) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(std::io::Error::other(
             format!("required tool '{tool}' was not found in PATH. {hint}"),
@@ -228,7 +367,7 @@ fn build_deb(
         &meta.version,
         std::env::consts::ARCH,
     ));
-    let status = Command::new("dpkg-deb")
+    let status = tool("dpkg-deb")
         .args(["--build", "--root-owner-group"])
         .arg(&staging)
         .arg(&output)
@@ -366,7 +505,7 @@ fn build_installer(
         &file_list,
         format!("\u{feff}{}", bundle::nsis_file_macros(files)?),
     )?;
-    let mut command = Command::new(&compiler);
+    let mut command = tool(&compiler);
     command
         .arg("/V4")
         .arg(format!("/DAPP_EXE_NAME={executable}"))

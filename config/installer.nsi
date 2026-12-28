@@ -19,6 +19,8 @@ RequestExecutionLevel user
 Name "${APP_NAME}"
 OutFile "..\dist\${SETUP_NAME}"
 InstallDir "$LOCALAPPDATA\Programs\${APP_NAME}"
+; An update goes to the folder chosen the first time.
+InstallDirRegKey HKCU "${INSTALL_KEY}" "InstallLocation"
 Icon "icon.ico"
 UninstallIcon "icon.ico"
 VIProductVersion "${APP_VERSION_QUAD}"

@@ -299,6 +299,89 @@ Handlers run on worker threads, concurrently, so they can block (files, network)
 
 `Notification::new(title).body(text).show() -> Result<()>`.
 
+## Lifecycle: relaunch and exit
+
+| Rust | Behavior |
+|---|---|
+| `app::relaunch()` / `app::relaunch_with_args(args)` | Starts the app again when it exits; does not quit by itself |
+| `app::exit(code)` | Ends at once, without `before-quit`/`will-quit` or saving window state |
+| `app::resources_path()` | The `resources/` folder of the app |
+| `app::version()` | `version` of `package.json` at build time |
+
+These have no IPC method: the renderer cannot call them.
+
+## Auto update (`ferron::updater`)
+
+Only Rust starts an update. Feed and package URLs must be HTTPS (redirects too), the version must
+be newer than the running one (pre-releases only with `allow_prerelease(true)`), and the package is discarded unless its ed25519 signature matches
+the public key compiled into the app. The signature covers the app name, platform, version and
+package hash. All calls block, so use a separate thread.
+
+```rust
+std::thread::spawn(|| -> Result<(), ferron::updater::UpdateError> {
+    let updater = ferron::updater::Updater::new(
+        "https://example.com/app/update-windows-x86_64.json",
+        PUBLIC_KEY,        // 64 hex characters
+        "my-app",          // "name" in package.json
+        ferron::app::version(), // "version" in package.json
+    )?;
+    if let Some(update) = updater.check()? {
+        update.download()?.install()?; // quits, then runs the installer
+    }
+    Ok(())
+});
+```
+
+Publishing:
+
+1. Create a private key once (32 random bytes in hex, e.g. `openssl rand -hex 32`) and keep it
+   outside the repository, such as in a CI secret. Losing it means installed apps cannot update.
+2. With `FERRON_UPDATE_KEY` set, `cargo run --manifest-path config/Cargo.toml --bin ferron-package -- --public-key`
+   prints the public key to put in the app.
+3. With `FERRON_UPDATE_KEY` and `FERRON_UPDATE_BASE_URL=https://example.com/app` set,
+   `ferron build` also writes `dist/update-<os>-<arch>.json`. Upload it with the package.
+
+`install()` starts the installer only after the quit goes through: a `before-quit` callback that
+cancels it cancels the installation. It only runs the installer on Windows. On Linux it returns `ManualInstall` with the path
+of the verified `.deb`. No update package is produced for macOS. Key rotation, delta updates and
+download progress are not supported.
+
+## Code signing
+
+`ferron build` signs only when a certificate is given in the environment; a signing failure stops
+the build. Never commit certificates or passwords.
+
+| Variable | Use |
+|---|---|
+| `FERRON_SIGN_THUMBPRINT` | Windows: certificate in the user store (preferred) |
+| `FERRON_SIGN_CERT`, `FERRON_SIGN_PASSWORD` | Windows: `.pfx` file. The password is passed to `signtool` on its command line, visible to other processes of the machine |
+| `FERRON_SIGN_TIMESTAMP_URL` | Windows: RFC 3161 timestamp server of your certificate authority |
+| `FERRON_SIGNTOOL` | Windows: path of `signtool.exe` when not in the Windows SDK or `PATH` |
+| `FERRON_SIGN_IDENTITY` | macOS: identity passed to `codesign` |
+
+Windows signs the app and the installer; the NSIS uninstaller stays unsigned. macOS notarization
+and `.deb` repository signing are not done.
+
+## Resources
+
+Everything in the project's `resources/` folder is packaged, whatever the extension (hidden files,
+links and names that look like secrets are still left out, including `.env`, `.db`, `.bak`, key
+files and `id_*`). Only web files (by extension) in `resources/` are served to the page; the rest
+is for Rust, through `app::resources_path()`. There is no archive format like ASAR:
+files are installed as they are and can be read or changed on disk.
+
+## Stores
+
+Not supported yet. What is missing:
+
+- **Mac App Store:** sandbox entitlements, provisioning profile, Apple distribution and installer
+  certificates, a signed `.pkg`, a reverse-DNS identifier of your own (today `com.ferron.<name>`),
+  `LSMinimumSystemVersion` and category in `Info.plist`, and the updater disabled.
+- **Microsoft Store:** an MSIX package with its manifest and tile images, the publisher identity
+  from Partner Center, WebView2 handling, and the updater disabled.
+- **Snap:** a `snapcraft.yaml` with the GTK/WebKitGTK runtime, confinement plugs, store account,
+  and the updater disabled.
+
 ## config.toml
 
 ```toml

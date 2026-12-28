@@ -194,7 +194,8 @@ pub struct ProjectFiles {
 
 /// Web files of the project that belong in the package.
 ///
-/// Skips hidden entries, symlinks, `node_modules`, npm/TypeScript/editor manifests,
+/// Everything under the root `resources/` directory is included, whatever its
+/// extension. Skips hidden entries, symlinks, `node_modules`, npm/TypeScript/editor manifests,
 /// names that look like secrets and the root build, config and test report directories.
 /// The secret check is by name only; file contents are not inspected.
 pub fn web_files(root: &Path) -> io::Result<ProjectFiles> {
@@ -210,8 +211,26 @@ fn is_sensitive(name: &str) -> bool {
     let extension = name.rsplit_once('.').map(|(_, extension)| extension);
     matches!(
         extension,
-        Some("pem" | "key" | "p12" | "pfx" | "jks" | "keystore")
-    ) || name.starts_with("secret")
+        Some(
+            "pem"
+                | "key"
+                | "p12"
+                | "pfx"
+                | "jks"
+                | "keystore"
+                | "env"
+                | "seed"
+                | "p8"
+                | "ppk"
+                | "pk8"
+                | "asc"
+                | "gpg"
+                | "kdbx"
+                | "bak"
+                | "db"
+        )
+    ) || (name.starts_with("id_") && !is_web_file(name))
+        || name.starts_with("secret")
         || name.starts_with("credential")
         || name
             .split(['.', '-', '_', ' '])
@@ -257,21 +276,29 @@ fn collect_web_files(root: &Path, relative: &Path, files: &mut ProjectFiles) -> 
             if !skipped {
                 collect_web_files(root, &path, files)?;
             }
-        } else if kind.is_file()
-            && !matches!(
-                name.as_str(),
-                "package.json" | "package-lock.json" | "jsconfig.json" | "tsconfig.json"
-            )
-            && !(name.starts_with("tsconfig.") && name.ends_with(".json"))
-            && path
-                .extension()
-                .and_then(|value| value.to_str())
-                .is_some_and(|value| WEB_EXTENSIONS.contains(&value.to_ascii_lowercase().as_str()))
-        {
+        } else if kind.is_file() && (is_resource(relative) || is_web_file(&name)) {
             files.web.push(path);
         }
     }
     Ok(())
+}
+
+fn is_resource(directory: &Path) -> bool {
+    directory
+        .iter()
+        .next()
+        .is_some_and(|first| first.eq_ignore_ascii_case("resources"))
+}
+
+/// `name` must be lowercase.
+pub(crate) fn is_web_file(name: &str) -> bool {
+    !matches!(
+        name,
+        "package.json" | "package-lock.json" | "jsconfig.json" | "tsconfig.json"
+    ) && !(name.starts_with("tsconfig.") && name.ends_with(".json"))
+        && name
+            .rsplit_once('.')
+            .is_some_and(|(_, extension)| WEB_EXTENSIONS.contains(&extension))
 }
 
 #[cfg(windows)]
@@ -284,6 +311,86 @@ fn is_hidden(entry: &fs::DirEntry) -> io::Result<bool> {
 #[cfg(not(windows))]
 fn is_hidden(_entry: &fs::DirEntry) -> io::Result<bool> {
     Ok(false)
+}
+
+/// Code signing requested through environment variables. Nothing is read from
+/// or written to the project.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Signing {
+    /// Windows: a `.pfx` file (`FERRON_SIGN_CERT`, `FERRON_SIGN_PASSWORD`).
+    PfxFile {
+        certificate: String,
+        password: Option<String>,
+    },
+    /// Windows: a certificate of the user store (`FERRON_SIGN_THUMBPRINT`).
+    Thumbprint(String),
+    /// macOS: a keychain identity (`FERRON_SIGN_IDENTITY`).
+    Identity(String),
+}
+
+impl Signing {
+    /// `var` reads an environment variable. `None` means nothing was asked for.
+    pub fn from_env(
+        target: Target,
+        var: impl Fn(&str) -> Option<String>,
+    ) -> io::Result<Option<Self>> {
+        let var = |name: &str| var(name).filter(|value| !value.is_empty());
+        match target {
+            Target::Windows => {
+                let password = var("FERRON_SIGN_PASSWORD");
+                match (var("FERRON_SIGN_CERT"), var("FERRON_SIGN_THUMBPRINT")) {
+                    (Some(_), Some(_)) => Err(invalid(
+                        "set only one of FERRON_SIGN_CERT and FERRON_SIGN_THUMBPRINT",
+                    )),
+                    (Some(certificate), None) => Ok(Some(Self::PfxFile {
+                        certificate,
+                        password,
+                    })),
+                    _ if password.is_some() => Err(invalid(
+                        "FERRON_SIGN_PASSWORD is set without FERRON_SIGN_CERT",
+                    )),
+                    (None, thumbprint) => Ok(thumbprint.map(Self::Thumbprint)),
+                }
+            }
+            Target::MacOs => Ok(var("FERRON_SIGN_IDENTITY").map(Self::Identity)),
+            Target::Linux => Ok(None),
+        }
+    }
+
+    /// Arguments of `signtool` or `codesign`. They may hold the password:
+    /// never print them.
+    pub fn arguments(&self, timestamp_url: Option<&str>, file: &Path) -> Vec<std::ffi::OsString> {
+        let mut args: Vec<std::ffi::OsString> = Vec::new();
+        let mut push = |values: &[&str]| args.extend(values.iter().map(Into::into));
+        match self {
+            Self::Identity(identity) => push(&[
+                "--force",
+                "--deep",
+                "--options",
+                "runtime",
+                "--timestamp",
+                "--sign",
+                identity,
+            ]),
+            Self::PfxFile {
+                certificate,
+                password,
+            } => {
+                push(&["sign", "/fd", "SHA256", "/f", certificate]);
+                if let Some(password) = password {
+                    push(&["/p", password]);
+                }
+            }
+            Self::Thumbprint(thumbprint) => push(&["sign", "/fd", "SHA256", "/sha1", thumbprint]),
+        }
+        if !matches!(self, Self::Identity(_))
+            && let Some(url) = timestamp_url
+        {
+            push(&["/tr", url, "/td", "SHA256"]);
+        }
+        args.push(file.into());
+        args
+    }
 }
 
 /// NSIS macros that install and uninstall exactly `files` (relative to `dist`).
@@ -597,6 +704,116 @@ mod tests {
                 .success()
         );
         assert!(web_files(directory.path()).unwrap().web.is_empty());
+    }
+
+    #[test]
+    fn resources_keep_every_file_but_not_secrets() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::create_dir_all(root.join("resources/media")).unwrap();
+        fs::create_dir_all(root.join("src/resources")).unwrap();
+        for path in [
+            "resources/media/intro.mp4",
+            "resources/data.bin",
+            "resources/package.json",
+            "resources/.env",
+            "resources/server.key",
+            "src/resources/data.bin",
+        ] {
+            fs::write(root.join(path), "x").unwrap();
+        }
+        let files = web_files(root).unwrap();
+        let expected: Vec<PathBuf> = [
+            "resources/data.bin",
+            "resources/media/intro.mp4",
+            "resources/package.json",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(files.web, expected);
+        assert_eq!(files.sensitive, [Path::new("resources").join("server.key")]);
+
+        for name in [
+            "prod.env",
+            "update.seed",
+            "a.p8",
+            "a.ppk",
+            "a.pk8",
+            "a.asc",
+            "a.gpg",
+            "a.kdbx",
+            "a.bak",
+            "a.db",
+            "id_ed25519",
+            "id_ecdsa.pub",
+        ] {
+            assert!(is_sensitive(name), "{name}");
+        }
+        assert!(!is_sensitive("id_card.png"));
+    }
+
+    fn signing(target: Target, vars: &[(&str, &str)]) -> io::Result<Option<Signing>> {
+        Signing::from_env(target, |name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        })
+    }
+
+    #[test]
+    fn signing_comes_only_from_the_environment() {
+        assert!(signing(Target::Windows, &[]).unwrap().is_none());
+        assert!(
+            signing(Target::Windows, &[("FERRON_SIGN_CERT", "")])
+                .unwrap()
+                .is_none()
+        );
+        assert!(signing(Target::Windows, &[("FERRON_SIGN_PASSWORD", "p")]).is_err());
+        assert!(
+            signing(
+                Target::Windows,
+                &[("FERRON_SIGN_CERT", "a"), ("FERRON_SIGN_THUMBPRINT", "b")]
+            )
+            .is_err()
+        );
+        let pfx = signing(
+            Target::Windows,
+            &[("FERRON_SIGN_CERT", "c.pfx"), ("FERRON_SIGN_PASSWORD", "p")],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            pfx.arguments(Some("http://ts"), Path::new("a.exe")),
+            [
+                "sign",
+                "/fd",
+                "SHA256",
+                "/f",
+                "c.pfx",
+                "/p",
+                "p",
+                "/tr",
+                "http://ts",
+                "/td",
+                "SHA256",
+                "a.exe"
+            ]
+        );
+        let store = signing(Target::Windows, &[("FERRON_SIGN_THUMBPRINT", "AB")])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store.arguments(None, Path::new("a.exe")),
+            ["sign", "/fd", "SHA256", "/sha1", "AB", "a.exe"]
+        );
+        let mac = signing(Target::MacOs, &[("FERRON_SIGN_IDENTITY", "Me")])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            mac.arguments(Some("ignored"), Path::new("A.app")).last(),
+            Some(&"A.app".into())
+        );
     }
 
     #[test]

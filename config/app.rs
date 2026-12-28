@@ -31,8 +31,8 @@ pub fn emit(event: &str, payload: Value) -> bool {
 }
 
 pub use crate::lifecycle::{
-    is_ready, on_before_quit, on_second_instance, on_will_quit, on_window_all_closed,
-    request_single_instance_lock,
+    exit, is_ready, on_before_quit, on_second_instance, on_will_quit, on_window_all_closed,
+    relaunch, relaunch_with_args, request_single_instance_lock,
 };
 
 pub use crate::windows::{
@@ -104,6 +104,16 @@ pub fn clear_browsing_data(
 
 fn session_command(id: u32, session: SessionCommand) -> bool {
     command(id, WebCommand::Session(session))
+}
+
+/// The `version` of `package.json` when the app was built.
+pub fn version() -> &'static str {
+    env!("FERRON_APP_VERSION")
+}
+
+/// The `resources/` folder of the app, packaged with every file in it.
+pub fn resources_path() -> PathBuf {
+    project_root().join("resources")
 }
 
 /// Shows another page of the app folder in a window.

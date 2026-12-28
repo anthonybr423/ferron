@@ -2,6 +2,7 @@
 
 use std::{
     collections::hash_map::RandomState,
+    ffi::OsString,
     hash::{BuildHasher, Hasher},
     io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
@@ -25,6 +26,61 @@ static ALL_CLOSED: Mutex<Vec<Hook>> = Mutex::new(Vec::new());
 type SecondHook = Box<dyn Fn(&[String]) + Send>;
 static SECOND_INSTANCE: Mutex<Vec<SecondHook>> = Mutex::new(Vec::new());
 static LOCK_HELD: AtomicBool = AtomicBool::new(false);
+static RELAUNCH: Mutex<Option<Vec<OsString>>> = Mutex::new(None);
+static ON_EXIT: Mutex<Option<Hook>> = Mutex::new(None);
+
+/// Starts the app again, with the same arguments, when it exits. Like in
+/// Electron it does not quit by itself: call `app::quit()` or `app::exit()`.
+pub fn relaunch() {
+    relaunch_with_args(std::env::args_os().skip(1).collect());
+}
+
+/// Like [`relaunch`] with other arguments.
+pub fn relaunch_with_args(args: Vec<OsString>) {
+    if let Ok(mut pending) = RELAUNCH.lock() {
+        *pending = Some(args);
+    }
+}
+
+/// Ends the process at once: no `before-quit` or `will-quit` callbacks and no
+/// saved window state.
+pub fn exit(code: i32) -> ! {
+    finish_quit();
+    std::process::exit(code);
+}
+
+/// Runs `task` as the very last thing of a quit that was not cancelled, instead
+/// of a pending relaunch.
+pub(crate) fn run_on_exit(task: impl Fn() + Send + 'static) {
+    if let Ok(mut pending) = ON_EXIT.lock() {
+        *pending = Some(Box::new(task));
+    }
+}
+
+fn take_exit_task() -> Option<Hook> {
+    ON_EXIT.lock().ok().and_then(|mut pending| pending.take())
+}
+
+/// Called once the state is saved and the server stopped, right before exiting.
+pub(crate) fn finish_quit() {
+    if let Some(task) = take_exit_task() {
+        // An installer replaces the program: starting it again would block that.
+        task();
+        return;
+    }
+    let Some(args) = RELAUNCH.lock().ok().and_then(|mut pending| pending.take()) else {
+        return;
+    };
+    // Otherwise the new instance would find this one still holding the lock.
+    if LOCK_HELD.swap(false, Ordering::SeqCst) {
+        let _ = std::fs::remove_file(lock_path(&crate::app::current_config().identifier));
+    }
+    let started = std::env::current_exe()
+        .and_then(|program| std::process::Command::new(program).args(args).spawn());
+    if let Err(error) = started {
+        eprintln!("Could not relaunch the application: {error}");
+    }
+}
 
 pub(crate) fn set_ready() {
     READY.store(true, Ordering::SeqCst);
@@ -68,6 +124,8 @@ pub(crate) fn begin_quit() -> bool {
         .map(|guard| guard.iter().all(|guard| guard()))
         .unwrap_or(true);
     if !allowed {
+        // A cancelled quit also cancels the installer waiting for it.
+        drop(take_exit_task());
         return false;
     }
     if let Ok(guard) = WILL_QUIT.lock() {
@@ -284,13 +342,29 @@ mod tests {
 
     #[test]
     fn before_quit_can_cancel() {
+        relaunch_with_args(vec!["--one".into()]);
+        relaunch_with_args(vec!["--two".into()]);
+        assert_eq!(
+            RELAUNCH.lock().unwrap().take(),
+            Some(vec![OsString::from("--two")])
+        );
         on_before_quit(|| false);
+        static INSTALLED: AtomicBool = AtomicBool::new(false);
+        run_on_exit(|| INSTALLED.store(true, Ordering::SeqCst));
         assert!(!begin_quit());
+        assert!(take_exit_task().is_none());
+        assert!(!INSTALLED.load(Ordering::SeqCst));
         BEFORE_QUIT.lock().unwrap().clear();
         static RAN: AtomicBool = AtomicBool::new(false);
         on_will_quit(|| RAN.store(true, Ordering::SeqCst));
         assert!(begin_quit());
         assert!(RAN.load(Ordering::SeqCst));
+        run_on_exit(|| INSTALLED.store(true, Ordering::SeqCst));
+        relaunch();
+        finish_quit();
+        assert!(INSTALLED.load(Ordering::SeqCst));
+        // The installer replaced the relaunch, which is discarded here.
+        assert!(RELAUNCH.lock().unwrap().take().is_some());
         WILL_QUIT.lock().unwrap().clear();
     }
 

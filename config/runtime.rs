@@ -620,6 +620,7 @@ fn quit_app(server: &Option<Server>, windows: &Windows) -> bool {
     }
     windows.values().for_each(save_state);
     shutdown(server);
+    crate::lifecycle::finish_quit();
     true
 }
 
