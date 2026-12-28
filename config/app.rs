@@ -6,7 +6,12 @@ use std::{
 use serde_json::Value;
 use tao::event_loop::EventLoopProxy;
 
-use crate::{AppConfig, BrowserWindow, Runtime, Server, ipc::UiEvent, web::WebCommand};
+use crate::{
+    AppConfig, BrowserWindow, Runtime, Server, ipc::UiEvent, native_window::WindowCommand,
+    web::WebCommand,
+};
+
+pub use crate::printing::{FindResult, Margins, PdfOptions, PrintOptions};
 
 static CONFIG: OnceLock<AppConfig> = OnceLock::new();
 static PROXY: Mutex<Option<EventLoopProxy<UiEvent>>> = Mutex::new(None);
@@ -126,15 +131,104 @@ pub fn print_to_pdf(
     path: impl Into<PathBuf>,
     reply: impl FnOnce(Result<(), String>) + Send + 'static,
 ) -> bool {
+    print_to_pdf_with(id, path, PdfOptions::default(), reply)
+}
+
+/// [`print_to_pdf`] with a page layout. Returns false for invalid options.
+pub fn print_to_pdf_with(
+    id: u32,
+    path: impl Into<PathBuf>,
+    options: PdfOptions,
+    reply: impl FnOnce(Result<(), String>) + Send + 'static,
+) -> bool {
     let path = path.into();
     path.is_absolute()
+        && options.validate().is_ok()
         && command(
             id,
             WebCommand::PrintToPdf {
                 path,
+                options,
                 reply: Box::new(reply),
             },
         )
+}
+
+/// Prints without a dialog (Windows only). Returns false for invalid options.
+pub fn print_silent(
+    id: u32,
+    options: PrintOptions,
+    reply: impl FnOnce(Result<(), String>) + Send + 'static,
+) -> bool {
+    options.validate().is_ok()
+        && command(
+            id,
+            WebCommand::PrintSilent {
+                options,
+                reply: Box::new(reply),
+            },
+        )
+}
+
+/// Highlights every match of `text` and counts them (Windows only).
+/// Returns false for an empty text.
+pub fn find_all_in_page(
+    id: u32,
+    text: impl Into<String>,
+    match_case: bool,
+    reply: impl FnOnce(Result<FindResult, String>) + Send + 'static,
+) -> bool {
+    let text = text.into();
+    !text.is_empty()
+        && !text.contains('\0')
+        && command(
+            id,
+            WebCommand::FindAll {
+                text,
+                match_case,
+                reply: Box::new(reply),
+            },
+        )
+}
+
+/// Moves to the next or previous match of [`find_all_in_page`].
+pub fn find_next_in_page(
+    id: u32,
+    forward: bool,
+    reply: impl FnOnce(Result<FindResult, String>) + Send + 'static,
+) -> bool {
+    command(
+        id,
+        WebCommand::FindStep {
+            forward,
+            reply: Box::new(reply),
+        },
+    )
+}
+
+/// Ends the search of [`find_all_in_page`] and removes its highlights.
+pub fn stop_find_in_page(id: u32) -> bool {
+    command(id, WebCommand::StopFind)
+}
+
+/// Enters or leaves full screen. A kiosk window cannot leave it, and a window
+/// with `fullscreenable = false` cannot enter it.
+pub fn set_fullscreen(id: u32, value: bool) -> bool {
+    window_command(id, WindowCommand::Fullscreen(value))
+}
+
+/// From 0 to 1 (Windows only).
+pub fn set_opacity(id: u32, value: f64) -> bool {
+    crate::native_window::valid_opacity(value) && window_command(id, WindowCommand::Opacity(value))
+}
+
+/// Whether the user can drag the window (Windows only).
+pub fn set_movable(id: u32, value: bool) -> bool {
+    window_command(id, WindowCommand::Movable(value))
+}
+
+fn window_command(window: u32, command: WindowCommand) -> bool {
+    window_from_id(window).is_some() && send(UiEvent::Window { window, command })
 }
 
 /// PNG of the visible part of the page (Windows only).

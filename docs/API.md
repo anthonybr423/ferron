@@ -62,6 +62,8 @@ The methods below are **not** in the default allowlist; add the ones you use to 
 | `window.setPreventClose` | `{ value }` boolean; calling window only | `null` |
 | `window.setProgressBar` | `{ progress, mode? }`; `progress` 0 to 1, or -1 to remove; `mode` is `normal`, `indeterminate`, `paused` or `error`. Calling window; Windows and macOS | `null` |
 | `window.setOverlayIcon` | `{ icon }`; path relative to the app folder (`.png`/`.ico`), or `null` to remove. Calling window; Windows only | `null` |
+| `window.setFullScreen` | `{ value }` boolean; calling window. Fails with `unsupported` when `fullscreenable = false`, or leaving full screen in kiosk mode | `null` |
+| `window.isFullScreen` | none | boolean |
 
 ### Window options
 
@@ -79,6 +81,12 @@ Used in `[window]` and in `window.open` (which inherits `[window]`).
 | `persist_state` | First window only: saves size, position and maximized state to `userData/window-state.json` on close and quit. Ignored in `window.open` |
 | `shadow` | Windows (frameless windows only) and macOS |
 | `title_bar_style` | `"default"` or `"hidden"`; `hidden` keeps the native buttons over the page and has an effect on macOS only |
+| `kiosk` | Full screen, always on top, not resizable, minimizable or maximizable. It does **not** block Alt+Tab, Alt+F4 or the Windows key; a locked down machine needs Windows Assigned Access. Ignored in `window.open`, and never applies to windows opened by a page |
+| `opacity` | 0 to 1; Windows only. Ignored in `window.open` |
+| `movable` | `false` stops dragging and the system menu "Move"; Win+arrow snapping and programmatic moves still work. Windows only. Ignored in `window.open` |
+| `fullscreenable` | `false` refuses `window.setFullScreen`, `app::set_fullscreen`, and cannot be combined with `fullscreen` or `kiosk`. Ignored in `window.open` |
+| `rounded_corners` | Windows 11 only |
+| `background_material` | `"none"`, `"mica"`, `"acrylic"` or `"tabbed"`; Windows 11 22H2 only. Needs `transparent = true` and a page without an opaque background |
 
 `devtools` is also ignored in `window.open`.
 
@@ -91,7 +99,7 @@ Windows opened by a page (`window.open` method or the browser's `window.open`) a
 
 `page` is the page of the window: an `.html` file relative to the app folder, optionally with `?query` or `#hash`. Without it the window shows `html`.
 
-Not supported by the `tao`/`wry` versions in use: kiosk, opacity, movable, fullscreenable, title bar overlay, vibrancy, background material and rounded corner control. They are unknown options and are rejected.
+Not supported: title bar overlay (the webview covers the whole client area and `tao` has no custom non-client frame) and macOS `vibrancy`. They are unknown options and are rejected. The options marked Windows only have no effect elsewhere.
 
 ### Window events
 
@@ -205,12 +213,17 @@ Rust only unless listed in Page methods. `id` is the window id; each function re
 | `app::insert_css(id, css)` | Lasts until the page changes; works without `'unsafe-inline'` |
 | `app::find_in_page(id, text, forward, |result| ...)` | Uses the engine's `window.find`: selects one match, no match count or highlight of all |
 | `app::print_to_pdf(id, absolute_path, |result| ...)` | Windows only |
+| `app::print_to_pdf_with(id, absolute_path, PdfOptions, |result| ...)` | Orientation, scale (0.1 to 2), paper size and margins in inches, backgrounds, header and footer |
+| `app::print_silent(id, PrintOptions, |result| ...)` | Windows only; no dialog. Layout as above plus printer name, copies and page ranges. `Ok` means the job was handed to the printer |
+| `app::find_all_in_page(id, text, match_case, |FindResult| ...)` | Windows only, recent WebView2 Runtime. Highlights all; `FindResult { matches, active }`, `active` from 1 |
+| `app::find_next_in_page(id, forward, |FindResult| ...)` / `app::stop_find_in_page(id)` | Moves the selection / removes the highlights |
+| `app::set_fullscreen(id, bool)` / `app::set_opacity(id, 0..=1)` / `app::set_movable(id, bool)` | Opacity and movable are Windows only |
 | `app::capture_page(id, |png| ...)` | Windows only; visible area, PNG bytes. A hidden or minimized window may never reply |
 | `app::open_dev_tools(id)` / `close_dev_tools(id)` | Debug builds and `devtools = true` only; closing has no effect on Windows |
 | `app::on_web_event(|id, &WebEvent|)` | `DomReady`, `DidFinishLoad`, `WillNavigate`, `NewWindow` |
 | `app::on_will_navigate(|id, url| -> bool)` / `app::on_new_window(|id, url| -> bool)` | Return `false` to refuse |
 
-Not supported with the `tao`/`wry` versions in use: reading the DevTools state (not available on Windows), removing inserted CSS, `stopFindInPage` and match counts, `printToPDF` options, silent printing, capturing a region, and `printToPDF`/`capturePage` on Linux and macOS (no `wry` API).
+Not supported: reading the DevTools state or closing DevTools on Windows (WebView2 has no API for either), removing inserted CSS, capturing a region, and `printToPDF`, silent printing, match counts and `capturePage` on Linux and macOS (no `wry` API).
 
 ### `ferron::ipc`
 
@@ -221,7 +234,7 @@ Not supported with the `tao`/`wry` versions in use: reading the DevTools state (
 
 ### `BrowserWindow`
 
-`BrowserWindow::new(width, height)` plus: `load_file(path)`, `page(path)`, `title`, `position((x, y))`, `center`, `frame`, `transparent`, `always_on_top`, `fullscreen`, `show`, `skip_taskbar`, `resizable`, `max_size(w, h)`, `minimizable`, `maximizable`, `closable`, `focusable`, `icon(path)`, `persist_state`, `shadow` (chainable, take `&mut self`), and `set_menu(Menu)`, `set_context_menu(Menu)`, `set_tray(Tray)`.
+`BrowserWindow::new(width, height)` plus: `load_file(path)`, `page(path)`, `title`, `position((x, y))`, `center`, `frame`, `transparent`, `always_on_top`, `fullscreen`, `show`, `skip_taskbar`, `resizable`, `max_size(w, h)`, `minimizable`, `maximizable`, `closable`, `focusable`, `icon(path)`, `persist_state`, `shadow`, `kiosk`, `opacity`, `movable`, `fullscreenable` (chainable, take `&mut self`), and `set_menu(Menu)`, `set_context_menu(Menu)`, `set_tray(Tray)`.
 
 ### `ferron::menu`
 
@@ -243,7 +256,8 @@ html = "index.html"          # relative to config.toml
 title, width, height, min_width, min_height, resizable, maximized, devtools,
 x, y, center, frame, transparent, always_on_top, fullscreen, show, skip_taskbar,
 max_width, max_height, parent, modal, minimizable, maximizable, closable,
-focusable, icon, persist_state, shadow, title_bar_style, page
+focusable, icon, persist_state, shadow, title_bar_style, page, kiosk,
+opacity, movable, fullscreenable, rounded_corners, background_material
 
 [server]
 enabled = false              # legacy TCP server

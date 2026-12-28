@@ -83,6 +83,26 @@ pub struct WindowConfig {
     pub title_bar_style: TitleBarStyle,
     /// `.html` page relative to the app folder; `None` shows `html`.
     pub page: Option<String>,
+    /// Full screen and always on top.
+    pub kiosk: bool,
+    /// From 0 to 1 (Windows only).
+    pub opacity: Option<f64>,
+    /// Whether the user can drag the window (Windows only).
+    pub movable: bool,
+    pub fullscreenable: bool,
+    /// Windows 11 only; `None` keeps the system default.
+    pub rounded_corners: Option<bool>,
+    /// Windows 11 22H2 only; needs `transparent`.
+    pub background_material: Option<BackgroundMaterial>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BackgroundMaterial {
+    None,
+    Mica,
+    Acrylic,
+    Tabbed,
 }
 
 /// Only macOS has a hidden title bar that keeps the native buttons.
@@ -127,6 +147,12 @@ impl Default for WindowConfig {
             shadow: None,
             title_bar_style: TitleBarStyle::Default,
             page: None,
+            kiosk: false,
+            opacity: None,
+            movable: true,
+            fullscreenable: true,
+            rounded_corners: None,
+            background_material: None,
         }
     }
 }

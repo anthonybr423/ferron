@@ -10,6 +10,8 @@ mod config;
 mod error;
 mod lifecycle;
 mod native;
+mod native_window;
+mod printing;
 mod runtime;
 mod server;
 mod system;
@@ -155,6 +157,29 @@ impl BrowserWindow {
 
     pub fn persist_state(&mut self, value: bool) -> &mut Self {
         self.config.window.persist_state = value;
+        self
+    }
+
+    /// Full screen, above other windows. System shortcuts still work.
+    pub fn kiosk(&mut self, value: bool) -> &mut Self {
+        self.config.window.kiosk = value;
+        self
+    }
+
+    /// From 0 (invisible) to 1. Windows only.
+    pub fn opacity(&mut self, value: f64) -> &mut Self {
+        self.config.window.opacity = Some(value);
+        self
+    }
+
+    /// Windows only.
+    pub fn movable(&mut self, value: bool) -> &mut Self {
+        self.config.window.movable = value;
+        self
+    }
+
+    pub fn fullscreenable(&mut self, value: bool) -> &mut Self {
+        self.config.window.fullscreenable = value;
         self
     }
 

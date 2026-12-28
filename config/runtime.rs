@@ -23,6 +23,7 @@ use crate::{
     config::{AppConfig, DEFAULT_METHODS, SecurityConfig, WindowConfig},
     ipc::{IpcRequest, IpcResponse, UiEvent, dispatch, emit_script, is_registered},
     menu::{NativeHandles, NativeUi, context_menu_script},
+    native_window::{self, WindowCommand},
     notification::Notification,
     server::{self, Server},
     system,
@@ -57,6 +58,8 @@ struct WindowEntry {
     state: Option<(PathBuf, Cell<SavedState>)>,
     zoom: Cell<f64>,
     devtools: bool,
+    kiosk: bool,
+    fullscreenable: bool,
 }
 
 type Windows = HashMap<WindowId, WindowEntry>;
@@ -367,6 +370,11 @@ impl Runtime {
                             .evaluate_script(&emit_script(&event, &payload));
                     }
                 }
+                Event::UserEvent(UiEvent::Window { window, command }) => {
+                    if let Some(entry) = windows.values().find(|entry| entry.key == window) {
+                        run_window_command(entry, command);
+                    }
+                }
                 Event::UserEvent(UiEvent::SetBounds { window, bounds }) => {
                     if let Some(entry) = windows.values().find(|entry| entry.key == window)
                         && let Err(message) = apply_bounds(&entry.window, bounds.into())
@@ -536,6 +544,20 @@ impl Runtime {
                 _ => {}
             }
         });
+    }
+}
+
+fn run_window_command(entry: &WindowEntry, command: WindowCommand) {
+    let result = match command {
+        WindowCommand::Fullscreen(value) => {
+            native_window::set_fullscreen(&entry.window, entry.kiosk, entry.fullscreenable, value)
+                .map_err(String::from)
+        }
+        WindowCommand::Opacity(value) => native_window::set_opacity(&entry.window, value),
+        WindowCommand::Movable(value) => native_window::set_movable(&entry.window, value),
+    };
+    if let Err(message) = result {
+        eprintln!("Could not change the window: {message}");
     }
 }
 
@@ -1006,6 +1028,19 @@ fn handle_request(
                 "`width` and `height` are required (a modal cannot be tiny)",
             ),
         },
+        "window.setFullScreen" => match params["value"].as_bool() {
+            Some(value) => match native_window::set_fullscreen(
+                window,
+                entry.kiosk,
+                entry.fullscreenable,
+                value,
+            ) {
+                Ok(()) => IpcResponse::success(id, Value::Null),
+                Err(message) => IpcResponse::failure(id, "unsupported", message),
+            },
+            None => IpcResponse::failure(id, "invalid_params", "`value` must be a boolean"),
+        },
+        "window.isFullScreen" => IpcResponse::success(id, json!(window.fullscreen().is_some())),
         "window.center" => {
             center_window(window);
             IpcResponse::success(id, Value::Null)
@@ -1121,7 +1156,16 @@ fn set_progress(_: &Window, _: ProgressMode, _: u64) -> Result<(), &'static str>
 }
 
 /// Options a page cannot change: each would let it trap the user or debug itself.
-const HOST_ONLY_OPTIONS: [&str; 4] = ["devtools", "closable", "focusable", "persist_state"];
+const HOST_ONLY_OPTIONS: [&str; 8] = [
+    "devtools",
+    "closable",
+    "focusable",
+    "persist_state",
+    "kiosk",
+    "opacity",
+    "movable",
+    "fullscreenable",
+];
 
 /// Overlays renderer-provided options onto the base window configuration.
 /// `caller` is the only window the page may use as `parent`.
@@ -1198,18 +1242,18 @@ fn create_window(
     };
     let mut window_builder = WindowBuilder::new()
         .with_window_icon(Some(own_icon.as_ref().unwrap_or(icon).clone()))
-        .with_minimizable(config.minimizable)
-        .with_maximizable(config.maximizable)
+        .with_minimizable(config.minimizable && !config.kiosk)
+        .with_maximizable(config.maximizable && !config.kiosk)
         .with_focusable(config.focusable)
         .with_title(config.title.clone().unwrap_or_else(|| default_title.into()))
         .with_inner_size(LogicalSize::new(config.width, config.height))
-        .with_resizable(config.resizable)
+        .with_resizable(config.resizable && !config.kiosk)
         .with_maximized(config.maximized)
         .with_decorations(config.frame)
         .with_transparent(config.transparent)
-        .with_always_on_top(config.always_on_top)
+        .with_always_on_top(config.always_on_top || config.kiosk)
         .with_visible(config.show);
-    if config.fullscreen {
+    if config.fullscreen || config.kiosk {
         window_builder =
             window_builder.with_fullscreen(Some(tao::window::Fullscreen::Borderless(None)));
     }
@@ -1275,6 +1319,7 @@ fn create_window(
     if config.center && config.x.is_none() {
         center_window(&window);
     }
+    native_window::apply(&window, config);
 
     let window_id = window.id();
     let proxy = proxy.clone();
@@ -1411,6 +1456,8 @@ fn create_window(
         state: None,
         zoom: Cell::new(1.0),
         devtools: config.devtools,
+        kiosk: config.kiosk,
+        fullscreenable: config.fullscreenable,
         window,
         webview,
     })
@@ -1539,6 +1586,8 @@ mod tests {
             "window.setPreventClose",
             "window.setProgressBar",
             "window.setOverlayIcon",
+            "window.setFullScreen",
+            "window.isFullScreen",
         ] {
             assert!(!is_permitted(&security, method, true, false), "{method}");
         }
@@ -1585,12 +1634,15 @@ mod tests {
         let base = WindowConfig::default();
         let merged = merge_window_config(
             &base,
-            &json!({"closable": false, "focusable": false, "persist_state": true}),
+            &json!({"closable": false, "focusable": false, "persist_state": true,
+                "kiosk": true, "opacity": 0, "movable": false, "fullscreenable": false}),
             Some(2),
         )
         .unwrap();
         assert!(merged.closable && merged.focusable && !merged.persist_state);
-        for unknown in ["kiosk", "opacity", "movable", "vibrancy"] {
+        assert!(!merged.kiosk && merged.movable && merged.fullscreenable);
+        assert_eq!(merged.opacity, None);
+        for unknown in ["titleBarOverlay", "vibrancy"] {
             let params = json!({ unknown: true });
             assert!(
                 merge_window_config(&base, &params, Some(2)).is_err(),
