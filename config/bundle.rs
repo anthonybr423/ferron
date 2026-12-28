@@ -4,9 +4,9 @@
 //! tested on any operating system.
 
 use std::{
-    fs::File,
+    fs::{self, File},
     io::{self, BufReader, Cursor},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// Packaging targets supported by `ferron build`.
@@ -173,6 +173,174 @@ pub fn sanitize_name(name: &str) -> String {
         .collect()
 }
 
+const WEB_EXTENSIONS: &[&str] = &[
+    "html", "htm", "css", "js", "mjs", "tsx", "json", "wasm", // code and data
+    "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "svg", // images
+    "woff", "woff2", "ttf", "otf", "eot", // fonts
+];
+
+/// Result of scanning a project for packaging; paths are relative and sorted.
+#[derive(Debug, Default)]
+pub struct ProjectFiles {
+    /// Web files that belong in the package.
+    pub web: Vec<PathBuf>,
+    /// Files and directories left out because their names suggest secrets.
+    pub sensitive: Vec<PathBuf>,
+}
+
+/// Web files of the project that belong in the package.
+///
+/// Skips hidden entries, symlinks, `node_modules`, npm/TypeScript/editor manifests,
+/// names that look like secrets and the root build, config and test report directories.
+/// The secret check is by name only; file contents are not inspected.
+pub fn web_files(root: &Path) -> io::Result<ProjectFiles> {
+    let mut files = ProjectFiles::default();
+    collect_web_files(root, Path::new(""), &mut files)?;
+    files.web.sort();
+    files.sensitive.sort();
+    Ok(files)
+}
+
+/// `name` must be lowercase.
+fn is_sensitive(name: &str) -> bool {
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+    matches!(
+        extension,
+        Some("pem" | "key" | "p12" | "pfx" | "jks" | "keystore")
+    ) || name.starts_with("secret")
+        || name.starts_with("credential")
+        || name
+            .split(['.', '-', '_', ' '])
+            .any(|word| matches!(word, "secret" | "secrets" | "credential" | "credentials"))
+        || [
+            "service-account",
+            "service_account",
+            "serviceaccount",
+            "firebase-adminsdk",
+            "private-key",
+            "private_key",
+            "id_rsa",
+        ]
+        .iter()
+        .any(|pattern| name.contains(pattern))
+}
+
+fn collect_web_files(root: &Path, relative: &Path, files: &mut ProjectFiles) -> io::Result<()> {
+    for entry in fs::read_dir(root.join(relative))? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy().to_ascii_lowercase();
+        if kind.is_symlink() || name.starts_with('.') || is_hidden(&entry)? {
+            continue;
+        }
+        let path = relative.join(&file_name);
+        let at_root = relative.as_os_str().is_empty();
+        if is_sensitive(&name) && name != "node_modules" {
+            files.sensitive.push(path);
+        } else if kind.is_dir() {
+            let skipped = name == "node_modules"
+                || (at_root
+                    && matches!(
+                        name.as_str(),
+                        "config"
+                            | "dist"
+                            | "target"
+                            | "coverage"
+                            | "test-results"
+                            | "playwright-report"
+                    ));
+            if !skipped {
+                collect_web_files(root, &path, files)?;
+            }
+        } else if kind.is_file()
+            && !matches!(
+                name.as_str(),
+                "package.json" | "package-lock.json" | "jsconfig.json" | "tsconfig.json"
+            )
+            && !(name.starts_with("tsconfig.") && name.ends_with(".json"))
+            && path
+                .extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|value| WEB_EXTENSIONS.contains(&value.to_ascii_lowercase().as_str()))
+        {
+            files.web.push(path);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn is_hidden(entry: &fs::DirEntry) -> io::Result<bool> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    Ok(entry.metadata()?.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
+}
+
+#[cfg(not(windows))]
+fn is_hidden(_entry: &fs::DirEntry) -> io::Result<bool> {
+    Ok(false)
+}
+
+/// NSIS macros that install and uninstall exactly `files` (relative to `dist`).
+///
+/// Directories are removed only when empty, so files added by the user survive.
+pub fn nsis_file_macros(files: &[PathBuf]) -> io::Result<String> {
+    let mut install = String::new();
+    let mut uninstall = String::new();
+    let mut directories: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for file in files {
+        let parts = file
+            .iter()
+            .map(|part| part.to_str())
+            .collect::<Option<Vec<_>>>()
+            .filter(|parts| {
+                !parts
+                    .iter()
+                    .any(|part| part.contains(['$', '"', '\r', '\n']))
+            })
+            .ok_or_else(|| {
+                invalid(&format!(
+                    "the installer cannot include '{}': rename it (no '$', quotes or line breaks)",
+                    file.display()
+                ))
+            })?;
+        let path = parts.join("\\");
+        let directory = parts[..parts.len() - 1].join("\\");
+        if directory != current {
+            let separator = if directory.is_empty() { "" } else { "\\" };
+            install.push_str(&format!(
+                "  SetOutPath \"$INSTDIR{separator}{directory}\"\n"
+            ));
+            current = directory;
+        }
+        install.push_str(&format!("  File \"..\\dist\\{path}\"\n"));
+        uninstall.push_str(&format!("  Delete \"$INSTDIR\\{path}\"\n"));
+        for end in 1..parts.len() {
+            directories.push(parts[..end].join("\\"));
+        }
+    }
+    // Reverse order puts every child before its parent.
+    directories.sort();
+    directories.dedup();
+    for directory in directories.iter().rev() {
+        uninstall.push_str(&format!("  RMDir \"$INSTDIR\\{directory}\"\n"));
+    }
+    Ok(format!(
+        "!macro InstallWebFiles\n{install}  SetOutPath \"$INSTDIR\"\n!macroend\n\
+         !macro UninstallWebFiles\n{uninstall}!macroend\n"
+    ))
+}
+
+/// `X.X.X.X` form of a semantic version, as required by `VIProductVersion`.
+pub fn windows_version(version: &str) -> String {
+    let core = version.split(['-', '+']).next().unwrap_or_default();
+    let mut parts = core.split('.').map(|part| part.parse::<u16>().unwrap_or(0));
+    let mut next = || parts.next().unwrap_or(0);
+    format!("{}.{}.{}.{}", next(), next(), next(), next())
+}
+
 /// Reverse-DNS style identifier, e.g. `com.ferron.my-app`.
 pub fn bundle_identifier(name: &str) -> String {
     format!("com.ferron.{}", sanitize_name(name).to_ascii_lowercase())
@@ -329,6 +497,126 @@ mod tests {
     fn sanitizes_and_names_bundle() {
         assert_eq!(sanitize_name("a b/c"), "a-b-c");
         assert_eq!(app_bundle_name("Demo"), "Demo.app");
+    }
+
+    #[test]
+    fn collects_only_web_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let write = |path: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "x").unwrap();
+        };
+        let expected = [
+            "app.mjs",
+            "assets/data.json",
+            "assets/fonts/a.WOFF2",
+            "assets/logo.svg",
+            "index.html",
+            "src/config/settings.js",
+            "src/main.tsx",
+            "style.css",
+            "wasm/core.wasm",
+        ];
+        for path in expected {
+            write(path);
+        }
+        for path in [
+            "config/x.js",
+            "node_modules/a/index.js",
+            "src/node_modules/a.js",
+            "dist/index.html",
+            "target/a.json",
+            ".git/a.js",
+            ".env.json",
+            "package.json",
+            "package-lock.json",
+            "jsconfig.json",
+            "tsconfig.json",
+            "src/tsconfig.app.json",
+            "coverage/index.html",
+            "main.rs",
+            "config.toml",
+            "notes.md",
+        ] {
+            write(path);
+        }
+        let expected: Vec<PathBuf> = expected.iter().map(PathBuf::from).collect();
+        assert_eq!(web_files(root).unwrap().web, expected);
+    }
+
+    #[test]
+    fn leaves_secrets_out_and_reports_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::create_dir(root.join("secrets")).unwrap();
+        let sensitive = [
+            "Credentials.json",
+            "client_secret_123.json",
+            "firebase-adminsdk-x.json",
+            "google-service-account.json",
+            "secret.js",
+            "server.key",
+            "server.pem",
+        ];
+        for name in sensitive.iter().chain(&["secrets/a.json", "keyboard.js"]) {
+            fs::write(root.join(name), "x").unwrap();
+        }
+        let files = web_files(root).unwrap();
+        assert_eq!(files.web, [PathBuf::from("keyboard.js")]);
+        let mut expected: Vec<PathBuf> = sensitive.iter().map(PathBuf::from).collect();
+        expected.push("secrets".into());
+        expected.sort();
+        assert_eq!(files.sensitive, expected);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn skips_symlinks() {
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("secret.json"), "x").unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let link = directory.path().join("linked");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+        // A junction needs no special privilege, unlike a Windows symlink.
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(outside.path())
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(web_files(directory.path()).unwrap().web.is_empty());
+    }
+
+    #[test]
+    fn nsis_macros_remove_only_installed_files() {
+        let files: Vec<PathBuf> = ["a/b/c.js", "index.html"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        let script = nsis_file_macros(&files).unwrap();
+        assert!(
+            script.contains("SetOutPath \"$INSTDIR\\a\\b\"\n  File \"..\\dist\\a\\b\\c.js\"\n")
+        );
+        assert!(script.contains("SetOutPath \"$INSTDIR\"\n  File \"..\\dist\\index.html\""));
+        assert!(script.contains("Delete \"$INSTDIR\\a\\b\\c.js\""));
+        assert!(script.find("RMDir \"$INSTDIR\\a\\b\"") < script.find("RMDir \"$INSTDIR\\a\"\n"));
+        assert!(!script.contains("RMDir /r"));
+        assert!(nsis_file_macros(&[PathBuf::from("$x.js")]).is_err());
+    }
+
+    #[test]
+    fn windows_versions() {
+        assert_eq!(windows_version("1.2.3"), "1.2.3.0");
+        assert_eq!(windows_version("2.0.1-beta.4+7"), "2.0.1.0");
+        assert_eq!(windows_version("nope"), "0.0.0.0");
     }
 
     #[test]

@@ -23,6 +23,19 @@ fn package() -> std::io::Result<()> {
     let executable = format!("{project_name}{}", std::env::consts::EXE_SUFFIX);
     let icon = find_icon(root, manifest)?;
     let icon_image = bundle::load_rgba(&icon)?;
+    let project = bundle::web_files(root)?;
+    let files = project.web;
+    if !files.iter().any(|file| file == Path::new("index.html")) {
+        return Err(io::Error::other("index.html was not found in the project"));
+    }
+    check_reserved_names(
+        &files,
+        &[
+            &executable,
+            "deb-root",
+            &bundle::app_bundle_name(&project_name),
+        ],
+    )?;
 
     if dist.exists() {
         fs::remove_dir_all(&dist)?;
@@ -34,27 +47,59 @@ fn package() -> std::io::Result<()> {
             .join(format!("ferron{}", std::env::consts::EXE_SUFFIX)),
         &dist.join(&executable),
     )?;
-    copy(&root.join("index.html"), &dist.join("index.html"))?;
+    copy_files(root, &dist, &files)?;
+    println!("Web files packaged:");
+    for file in &files {
+        println!("  {}", file.display());
+    }
+    if !project.sensitive.is_empty() {
+        println!("Left out because the name suggests a secret (rename to include):");
+        for file in &project.sensitive {
+            println!("  {}", file.display());
+        }
+    }
+    // A project's own root icon is shipped as is, never replaced by a generated one.
+    let own_icon = |name: &str| files.iter().any(|file| file == Path::new(name));
     let config = root.join("config.toml");
     if config.is_file() {
         copy(&config, &dist.join("config.toml"))?;
     }
     match target {
         Target::Windows => {
-            if icon.extension().is_some_and(|value| value == "ico") {
+            if own_icon("icon.ico") {
+                // Already copied with the web files.
+            } else if icon.extension().is_some_and(|value| value == "ico") {
                 copy(&icon, &dist.join("icon.ico"))?;
             } else {
                 fs::write(dist.join("icon.ico"), bundle::encode_ico(&icon_image)?)?;
             }
-            build_installer(root, manifest, &project_name, &executable, config.is_file())?;
+            build_installer(root, manifest, &meta, &executable, &files, config.is_file())?;
         }
         Target::Linux => {
-            fs::write(dist.join("icon.png"), bundle::encode_png(&icon_image)?)?;
-            build_deb(&dist, &meta, &executable, config.is_file(), &icon_image)?;
+            if !own_icon("icon.png") {
+                fs::write(dist.join("icon.png"), bundle::encode_png(&icon_image)?)?;
+            }
+            build_deb(
+                root,
+                &meta,
+                &executable,
+                &files,
+                config.is_file(),
+                &icon_image,
+            )?;
         }
         Target::MacOs => {
-            fs::write(dist.join("icon.png"), bundle::encode_png(&icon_image)?)?;
-            build_app_bundle(&dist, &meta, &executable, config.is_file(), &icon_image)?;
+            if !own_icon("icon.png") {
+                fs::write(dist.join("icon.png"), bundle::encode_png(&icon_image)?)?;
+            }
+            build_app_bundle(
+                root,
+                &meta,
+                &executable,
+                &files,
+                config.is_file(),
+                &icon_image,
+            )?;
         }
     }
 
@@ -124,13 +169,15 @@ fn require_tool(tool: &str, hint: &str) -> std::io::Result<()> {
 }
 
 fn build_deb(
-    dist: &Path,
+    root: &Path,
     meta: &Meta,
     executable: &str,
+    files: &[PathBuf],
     has_config: bool,
     icon: &bundle::Rgba,
 ) -> std::io::Result<()> {
     require_tool("dpkg-deb", "Install it with: sudo apt install dpkg")?;
+    let dist = root.join("dist");
     let package = bundle::deb_package_name(&meta.name);
     let staging = dist.join("deb-root");
     let lib_dir = staging.join("usr/lib").join(&package);
@@ -148,7 +195,7 @@ fn build_deb(
     }
     copy(&dist.join(executable), &lib_dir.join(executable))?;
     make_executable(&lib_dir.join(executable))?;
-    copy(&dist.join("index.html"), &lib_dir.join("index.html"))?;
+    copy_files(root, &lib_dir, files)?;
     if has_config {
         copy(&dist.join("config.toml"), &lib_dir.join("config.toml"))?;
     }
@@ -197,21 +244,23 @@ fn build_deb(
 }
 
 fn build_app_bundle(
-    dist: &Path,
+    root: &Path,
     meta: &Meta,
     executable: &str,
+    files: &[PathBuf],
     has_config: bool,
     icon: &bundle::Rgba,
 ) -> std::io::Result<()> {
+    let dist = root.join("dist");
     let app = dist.join(bundle::app_bundle_name(&meta.name));
     let macos_dir = app.join("Contents/MacOS");
     let resources = app.join("Contents/Resources");
     fs::create_dir_all(&macos_dir)?;
     fs::create_dir_all(&resources)?;
-    // The runtime looks for index.html, config.toml and the icon next to the executable.
+    // The runtime looks for the web files, config.toml and the icon next to the executable.
     copy(&dist.join(executable), &macos_dir.join(executable))?;
     make_executable(&macos_dir.join(executable))?;
-    copy(&dist.join("index.html"), &macos_dir.join("index.html"))?;
+    copy_files(root, &macos_dir, files)?;
     if has_config {
         copy(&dist.join("config.toml"), &macos_dir.join("config.toml"))?;
     }
@@ -243,15 +292,23 @@ fn project_meta(root: &Path) -> std::io::Result<Meta> {
     let package: PackageJson = serde_json::from_slice(&source)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
     let name = bundle::sanitize_name(&package.name);
-    if name.is_empty() {
+    if name.chars().all(|character| character == '.') {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "package.json name cannot be empty",
+            "package.json name cannot be empty or only dots",
+        ));
+    }
+    let version = package.version.unwrap_or_else(|| "0.1.0".to_string());
+    let valid = |character: char| character.is_ascii_alphanumeric() || ".-+".contains(character);
+    if version.is_empty() || !version.chars().all(valid) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("package.json version '{version}' is not a valid version"),
         ));
     }
     Ok(Meta {
         name,
-        version: package.version.unwrap_or_else(|| "0.1.0".to_string()),
+        version,
         description: package
             .description
             .filter(|value| !value.trim().is_empty())
@@ -263,11 +320,37 @@ fn copy(source: &Path, destination: &Path) -> std::io::Result<()> {
     fs::copy(source, destination).map(|_| ())
 }
 
+/// Rejects project files that would collide with what the packager creates in `dist`.
+fn check_reserved_names(files: &[PathBuf], reserved: &[&str]) -> io::Result<()> {
+    for file in files {
+        let first = file.iter().next().and_then(|part| part.to_str());
+        if first.is_some_and(|first| reserved.iter().any(|name| first.eq_ignore_ascii_case(name))) {
+            return Err(io::Error::other(format!(
+                "'{}' uses a name reserved by the package: rename it",
+                file.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn copy_files(from: &Path, to: &Path, files: &[PathBuf]) -> io::Result<()> {
+    for file in files {
+        let destination = to.join(file);
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        copy(&from.join(file), &destination)?;
+    }
+    Ok(())
+}
+
 fn build_installer(
     root: &Path,
     manifest: &Path,
-    project_name: &str,
+    meta: &Meta,
     executable: &str,
+    files: &[PathBuf],
     has_config: bool,
 ) -> std::io::Result<()> {
     if !cfg!(windows) {
@@ -276,17 +359,30 @@ fn build_installer(
         ));
     }
     let compiler = manifest.join("tools/nsis/makensis.exe");
-    let setup_name = format!("{project_name}-setup.exe");
+    let setup_name = format!("{}-setup.exe", meta.name);
+    let file_list = root.join("dist/installer-files.nsh");
+    // The BOM makes NSIS read non-ASCII file names as UTF-8.
+    fs::write(
+        &file_list,
+        format!("\u{feff}{}", bundle::nsis_file_macros(files)?),
+    )?;
     let mut command = Command::new(&compiler);
     command
         .arg("/V4")
         .arg(format!("/DAPP_EXE_NAME={executable}"))
         .arg(format!("/DSETUP_NAME={setup_name}"))
-        .arg("config/installer.nsi")
+        .arg(format!("/DAPP_NAME={}", meta.name))
+        .arg(format!("/DAPP_VERSION={}", meta.version))
+        .arg(format!(
+            "/DAPP_VERSION_QUAD={}",
+            bundle::windows_version(&meta.version)
+        ))
         .current_dir(root);
+    // makensis reads its arguments in order: defines must come before the script.
     if has_config {
         command.arg("/DHAS_CONFIG=1");
     }
+    command.arg("config/installer.nsi");
     let status = command.status().map_err(|error| {
         io::Error::new(
             error.kind(),
@@ -296,6 +392,7 @@ fn build_installer(
     if !status.success() {
         return Err(io::Error::other("NSIS could not create the installer"));
     }
+    fs::remove_file(&file_list)?;
     println!(
         "Installer created at {}",
         root.join("dist").join(setup_name).display()
