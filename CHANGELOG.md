@@ -1,28 +1,67 @@
 # Changelog
 
-## 0.3.0
+One entry per version published in `package.json`.
+
+## 0.4.0 - 2026-12-28
 
 ### Added
-- App lifecycle hooks and single instance lock, global shortcuts, secure storage, theme, screen and file-drop events.
-- Cross-platform packaging (`ferron build --target`), hot reload in `ferron dev` and `ferron init --template`.
+- `ferron init` asks for the front end; new React + TypeScript template.
+- Window events, cancelable `close`, modal and child windows, kiosk, opacity and more window options.
+- Page per window, `loadURL`, history, zoom, print, PDF and capture.
+- Async IPC handlers, `ferron.send`, preload scripts, session, downloads, permissions and custom protocols.
+- Signed auto-updater, `relaunch`/`exit`, code signing and the `resources/` folder.
 
-### Added
-- GitHub Actions workflow running `cargo fmt --check`, `clippy -D warnings` and `cargo test --lib` on Windows and Linux, plus a CLI smoke test.
-- `docs/API.md` with the full IPC, Rust and configuration reference.
-- More tests for URL validation, native parameters, config parsing, allowlist matching, IPC and the `ferron://` protocol.
+### Changed
+- Downloads and permissions are refused unless a Rust callback allows them.
+- The browser `window.open` returns `null`; app pages open as Ferron windows.
+- Runtime sources are grouped under `config/src/`.
 
 ### Fixed
-- `window.ferron.on` / `off` were documented but missing from the renderer bridge, so Rust events never arrived.
+- The renderer could forge native menu and tray events.
+- Navigation origin was compared by prefix.
+- Packages only carried `index.html`, and the installer used fixed name and version.
+
+## 0.3.0 - 2026-12-22
+
+### Added
+- App lifecycle hooks and single instance lock.
+- Global shortcuts, secure storage, theme, screen and file-drop events.
+- `ferron build --target`, with `.deb` on Linux and `.app` on macOS; PNG application icons.
+- Hot reload in `ferron dev`, `ferron init --template` (vanilla, React, Vue, Svelte) and `ferron.d.ts`.
+- CI on Windows and Linux, `docs/API.md`, this changelog and more tests.
+
+### Fixed
+- `window.ferron.on` / `off` were missing from the renderer bridge, so Rust events never arrived.
 - `window.open` options could enable devtools from the renderer.
 - `shell.openExternal` accepted URLs with an empty host such as `https://?x`.
 - `shell.openPath` now also refuses `url`, `cpl`, `msc`, `scf` and `gadget` files.
-- Clippy warnings in `menu.rs`.
 
-### Documentation
-- README now documents menu, tray, notifications, `[security]`, the allowlist and the `ferron://` protocol.
+## 0.2.6 - 2026-12-15
 
-## 0.2.6
-- Version bump with new configuration options and `[security]` section.
+### Added
+- Window controls: more `[window]` options, `BrowserWindow` setters, new `window.*` methods and `window.open`.
+- Native menus, tray and notifications.
+- Custom IPC handlers and events (`ipc::handle`).
+- Native APIs: dialog, shell, clipboard and `app.getPath`.
+- `[security]` section with the IPC allowlist and CSP.
 
-## 0.2.0
-- Native APIs over IPC (dialog, shell, clipboard, `app.getPath`), extensible `ipc::handle`, events and `window.open`.
+### Changed
+- Files are served through the `ferron://` protocol; the local TCP server is disabled by default.
+- Unknown keys in `config.toml` are rejected.
+
+### Fixed
+- Default identifier and crate version alignment.
+
+## 0.2.5 - 2026-12-14
+- New application icon.
+- `package.json` fix.
+
+## 0.2.4 - 2026-12-14
+- README banner loads from an absolute URL, so it shows outside GitHub.
+- Added `repository` to `package.json`.
+
+## 0.2.3 - 2026-12-14
+- New application icon and `package.json` version fix.
+
+## 0.2.2 - 2026-12-14
+- First release: desktop runtime on `tao` + `wry` with `BrowserWindow`, `config.toml`, the `ferron` CLI and a Windows installer built with NSIS.
