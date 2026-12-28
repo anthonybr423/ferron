@@ -231,7 +231,7 @@ pub(crate) fn validate_options(config: &WindowConfig) -> Result<(), String> {
     if config.modal && !config.show {
         return Err("a `modal` window cannot start hidden".into());
     }
-    Ok(())
+    crate::native_window::validate(config)
 }
 
 pub(crate) fn modal_size_ok(width: u32, height: u32) -> bool {
@@ -249,6 +249,8 @@ pub(crate) fn restrict_renderer_window(
             "pages cannot have more than {MAX_RENDERER_WINDOWS} windows open"
         ));
     }
+    // Only the application may trap the user in a window.
+    config.kiosk = false;
     if !config.modal {
         return Ok(());
     }
@@ -542,8 +544,12 @@ mod tests {
             edit(&mut config);
             assert!(restrict_renderer_window(&mut config, 0).is_err());
         }
-        let mut plain = WindowConfig::default();
+        let mut plain = WindowConfig {
+            kiosk: true,
+            ..WindowConfig::default()
+        };
         assert!(restrict_renderer_window(&mut plain, MAX_RENDERER_WINDOWS - 1).is_ok());
+        assert!(!plain.kiosk);
         assert!(restrict_renderer_window(&mut plain, MAX_RENDERER_WINDOWS).is_err());
     }
 

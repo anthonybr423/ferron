@@ -39,6 +39,10 @@ interface FerronWindowOptions {
   title_bar_style?: 'default' | 'hidden';
   /** `.html` path relative to the app folder. */
   page?: string;
+  /** Windows 11 only. */
+  rounded_corners?: boolean;
+  /** Windows 11 22H2 only; needs `transparent`. */
+  background_material?: 'none' | 'mica' | 'acrylic' | 'tabbed';
 }
 
 type FerronPathName =
@@ -113,6 +117,8 @@ interface FerronMethods {
   'window.setTitle': [{ title: string }, null];
   'window.setSize': [{ width: number; height: number }, null];
   'window.center': [void, null];
+  'window.setFullScreen': [{ value: boolean }, null];
+  'window.isFullScreen': [void, boolean];
   'window.open': [FerronWindowOptions | void, string];
   'window.close': [void, null];
   'window.getAll': [void, FerronWindowInfo[]];

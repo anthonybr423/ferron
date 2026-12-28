@@ -13,7 +13,10 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 use wry::WebView;
 
-use crate::ipc::{IpcRequest, IpcResponse};
+use crate::{
+    ipc::{IpcRequest, IpcResponse},
+    printing::{self, FindResult, PdfOptions, PrintOptions},
+};
 
 const MIN_ZOOM: f64 = 0.25;
 const MAX_ZOOM: f64 = 5.0;
@@ -262,8 +265,23 @@ pub(crate) enum WebCommand {
         forward: bool,
         reply: Reply<Result<bool, String>>,
     },
+    PrintSilent {
+        options: PrintOptions,
+        reply: Reply<Result<(), String>>,
+    },
+    FindAll {
+        text: String,
+        match_case: bool,
+        reply: Reply<Result<FindResult, String>>,
+    },
+    FindStep {
+        forward: bool,
+        reply: Reply<Result<FindResult, String>>,
+    },
+    StopFind,
     PrintToPdf {
         path: PathBuf,
+        options: PdfOptions,
         reply: Reply<Result<(), String>>,
     },
     CapturePage {
@@ -356,47 +374,25 @@ pub(crate) fn run(webview: &WebView, zoom: &Cell<f64>, devtools: bool, command: 
             &find_script(&text, forward),
             Box::new(move |result| reply(result.map(|found| found == "true"))),
         ),
-        WebCommand::PrintToPdf { path, reply } => print_to_pdf(webview, &path, reply),
+        WebCommand::PrintToPdf {
+            path,
+            options,
+            reply,
+        } => printing::print_to_pdf(webview, &path, &options, reply),
+        WebCommand::PrintSilent { options, reply } => {
+            printing::print_silent(webview, &options, reply)
+        }
+        WebCommand::FindAll {
+            text,
+            match_case,
+            reply,
+        } => printing::find(webview, &text, match_case, reply),
+        WebCommand::FindStep { forward, reply } => printing::find_step(webview, forward, reply),
+        WebCommand::StopFind => printing::stop_find(webview),
         WebCommand::CapturePage { reply } => capture_page(webview, reply),
     }
     #[cfg(not(debug_assertions))]
     let _ = devtools;
-}
-
-#[cfg(windows)]
-fn print_to_pdf(webview: &WebView, path: &Path, reply: Reply<Result<(), String>>) {
-    use std::{cell::RefCell, rc::Rc};
-    use webview2_com::{
-        Microsoft::Web::WebView2::Win32::ICoreWebView2_7, PrintToPdfCompletedHandler,
-    };
-    use windows_core::{HSTRING, Interface};
-    use wry::WebViewExtWindows;
-
-    // Shared so that a call that fails to start can still answer.
-    let reply = Rc::new(RefCell::new(Some(reply)));
-    let done = reply.clone();
-    let handler = PrintToPdfCompletedHandler::create(Box::new(move |result, ok| {
-        if let Some(reply) = done.borrow_mut().take() {
-            reply(match result {
-                Ok(()) if ok => Ok(()),
-                Ok(()) => Err("the PDF could not be written".into()),
-                Err(error) => Err(error.to_string()),
-            });
-        }
-        Ok(())
-    }));
-    let started = webview
-        .webview()
-        .cast::<ICoreWebView2_7>()
-        .and_then(|view| {
-            // SAFETY: the strings and the handler outlive the call.
-            unsafe { view.PrintToPdf(&HSTRING::from(path), None, &handler) }
-        });
-    if let Err(error) = started
-        && let Some(reply) = reply.borrow_mut().take()
-    {
-        reply(Err(error.to_string()));
-    }
 }
 
 #[cfg(windows)]
@@ -466,11 +462,6 @@ fn capture_page(webview: &WebView, reply: Reply<Result<Vec<u8>, String>>) {
     {
         reply(Err(error.to_string()));
     }
-}
-
-#[cfg(not(windows))]
-fn print_to_pdf(_: &WebView, _: &Path, reply: Reply<Result<(), String>>) {
-    reply(Err("printing to PDF is only supported on Windows".into()));
 }
 
 #[cfg(not(windows))]

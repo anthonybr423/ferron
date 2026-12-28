@@ -61,6 +61,10 @@ pub(crate) enum UiEvent {
         event: String,
         payload: Value,
     },
+    Window {
+        window: u32,
+        command: crate::native_window::WindowCommand,
+    },
     SetBounds {
         window: u32,
         bounds: crate::windows::Bounds,
