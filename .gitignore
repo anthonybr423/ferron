@@ -23,6 +23,9 @@ yarn-error.log*
 .env.*
 !.env.example
 .npmrc
+*.pfx
+*.p12
+*.key
 
 # Temporary files
 .README.md.github-backup

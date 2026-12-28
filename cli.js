@@ -9,12 +9,11 @@ const framework = __dirname;
 const project = process.cwd();
 const command = process.argv[2];
 
-function cargo(args, env = {}) {
-  const result = spawnSync(
-    'cargo',
-    args,
-    { cwd: project, stdio: 'inherit', env: { ...process.env, ...env } },
-  );
+// Only the packager needs these; build scripts and the app must not see them.
+const SECRETS = ['FERRON_UPDATE_KEY', 'FERRON_SIGN_PASSWORD'];
+
+function run(program, args, env) {
+  const result = spawnSync(program, args, { cwd: project, stdio: 'inherit', env });
 
   if (result.error) {
     if (result.error.code === 'ENOENT') {
@@ -25,6 +24,12 @@ function cargo(args, env = {}) {
     return 1;
   }
   return result.status ?? 1;
+}
+
+function cargo(args, extra = {}) {
+  const env = { ...process.env, ...extra };
+  for (const name of SECRETS) delete env[name];
+  return run('cargo', args, env);
 }
 
 function copyTemplateFile(file) {
@@ -273,17 +278,12 @@ function build() {
     'config/Cargo.toml',
   ]);
   if (status !== 0) return status;
-  return cargo([
-    'run',
-    '--release',
-    '--manifest-path',
-    'config/Cargo.toml',
-    '--bin',
-    'ferron-package',
-    '--',
-    '--target',
-    target,
-  ]);
+  // Run directly, not through `cargo run`, so only it receives the secrets.
+  const packager = path.join(
+    project, 'config', 'target', 'release',
+    process.platform === 'win32' ? 'ferron-package.exe' : 'ferron-package',
+  );
+  return run(packager, ['--target', target], process.env);
 }
 
 function test() {
