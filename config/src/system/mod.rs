@@ -1,6 +1,10 @@
 //! Native system APIs exposed over IPC: global shortcuts, theme, screen and
 //! secure storage. Parameters are validated before touching the OS.
 
+pub mod menu;
+pub(crate) mod native;
+pub mod notification;
+
 use std::{
     cell::RefCell,
     collections::HashMap,

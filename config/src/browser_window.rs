@@ -1,33 +1,11 @@
-pub mod app;
-pub mod bundle;
-pub mod ipc;
-pub mod menu;
-pub mod notification;
-pub mod protocol;
-pub mod updater;
-
-pub use serde_json;
-
-mod config;
-mod error;
-mod lifecycle;
-mod native;
-mod native_window;
-mod printing;
-mod runtime;
-mod server;
-mod session;
-mod system;
-mod watch;
-mod web;
-mod windows;
+//! The window an app declares before the runtime starts.
 
 use std::path::Path;
 
-use config::AppConfig;
-use menu::NativeUi;
-use runtime::Runtime;
-use server::Server;
+use crate::{
+    app::{self, config::AppConfig},
+    menu::{self, NativeUi},
+};
 
 pub struct BrowserWindow {
     pub(crate) config: AppConfig,

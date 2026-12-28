@@ -1,5 +1,10 @@
 //! Page loading, navigation and the other `webContents` features.
 
+pub(crate) mod printing;
+pub mod protocol;
+pub(crate) mod server;
+pub(crate) mod session;
+
 use std::{
     cell::Cell,
     path::{Component, Path, PathBuf},
@@ -15,7 +20,7 @@ use wry::WebView;
 
 use crate::{
     ipc::{IpcRequest, IpcResponse},
-    printing::{self, FindResult, PdfOptions, PrintOptions},
+    printing::{FindResult, PdfOptions, PrintOptions},
 };
 
 const MIN_ZOOM: f64 = 0.25;

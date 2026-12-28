@@ -5,6 +5,7 @@ node_modules/
 target/
 **/target/
 dist/
+!config/src/dist/
 *.exe.WebView2/
 
 # Local CLI test applications
