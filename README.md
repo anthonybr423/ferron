@@ -113,6 +113,17 @@ npm install @anthonydev/ferron --save-dev
 npx ferron init
 ```
 
+In a terminal, `init` asks for the FrontEnd (arrow keys and Enter; Esc or Ctrl+C creates nothing):
+
+```text
+FrontEnd:
+> React
+  Vanilla
+  Vue
+  React + TypeScript
+  Svelte
+```
+
 Prefer defaults without a configuration file?
 
 ```bash
@@ -305,7 +316,7 @@ Like every native method, these must be listed in `[security] allowed_methods` t
 
 All native parameters are validated in Rust, and no shell command line is ever built from renderer input.
 
-> **Allowlist.** Only the methods listed in `[security] allowed_methods` can be called from the page. The default list covers `app.*` and `window.*` only. To use `dialog.*`, `shell.*`, `clipboard.*`, `app.getPath`, `notification.show`, `menu.context` or your own `ipc::handle` methods, add them to `allowed_methods`. Calls to anything else reject with `error.code === 'permission_denied'`. Windows opened with `window.open` cannot enable `devtools`.
+> **Allowlist.** Only the methods listed in `[security] allowed_methods` can be called from the page. The default list covers `app.*` and `window.*` only. To use `dialog.*`, `shell.*`, `clipboard.*`, `app.getPath`, `notification.show` or your own `ipc::handle` methods, add them to `allowed_methods` (`menu.context` is allowed automatically when the app declares a context menu and keeps the default list; a customized list, or your own `ipc::handle("menu.context")`, must include it). Calls to anything else reject with `error.code === 'permission_denied'`. Windows opened with `window.open` cannot enable `devtools`.
 
 ### Custom handlers (Rust)
 
@@ -390,9 +401,9 @@ Node.js is used only by the development CLI. **Your packaged application runs wi
 
 | Command | What it does |
 | --- | --- |
-| `ferron init` | Create a starter project |
+| `ferron init` | Create a starter project (FrontEnd menu in a terminal, empty page otherwise) |
 | `ferron init --no-config` | Scaffold without `config.toml` |
-| `ferron init --template <name>` | Start from `vanilla`, `react`, `vue` or `svelte` |
+| `ferron init --template <name>` | Start from `react`, `vanilla`, `vue`, `react-ts` or `svelte`, skipping the menu |
 | `ferron dev` | Compile and open your application, reloading it when HTML/CSS/JS files change |
 | `ferron build` | Build the portable app and the native package for your OS |
 | `ferron build --target <os>` | `windows`, `linux` or `macos` (must match the host OS) |
@@ -402,11 +413,13 @@ Node.js is used only by the development CLI. **Your packaged application runs wi
 
 ### Hot reload
 
-`ferron dev` sets `FERRON_DEV=1`. In debug builds the runtime then polls your project folder (HTML, CSS, JS, JSON and image files; `config`, `target`, `node_modules` and `.git` are ignored) and reloads every window when something changes. Release builds never start the watcher.
+`ferron dev` sets `FERRON_DEV=1`. In debug builds the runtime then polls your project folder (HTML, CSS, JS, TS, TSX, JSON and image files; `config`, `target`, `node_modules` and `.git` are ignored) and reloads every window when something changes. Release builds never start the watcher.
 
 ### Templates and TypeScript types
 
-`ferron init --template vanilla|react|vue|svelte` writes a minimal `index.html`. The framework templates import ES modules from `esm.sh` (network required) and add a matching `csp` to `config.toml`; the Svelte template compiles its component in the browser.
+`ferron init --template react|vanilla|vue|react-ts|svelte` writes a minimal `index.html`; `react-ts` also writes `App.tsx` and `tsconfig.json`. The framework templates import ES modules from `esm.sh` (network required) and add a matching `csp` to `config.toml`; the Svelte template compiles its component in the browser.
+
+The `react-ts` template compiles `App.tsx` in the browser with Sucrase, which strips types without checking them. It has no bundler, so `App.tsx` cannot use relative imports. For React types in your editor, run `npm i -D @types/react@18 @types/react-dom@18`.
 
 `ferron init` also copies `ferron.d.ts` (types for `window.ferron`: typed `invoke` for every built-in method, `on`, `off`, `platform`) and a `jsconfig.json` that includes it, so editors autocomplete `window.ferron`.
 
@@ -427,7 +440,15 @@ dist/
 └── icon.ico
 ```
 
-Executable names follow the `name` field in your application's `package.json`.
+Executable names follow the `name` field in your application's `package.json`; `ferron build` requires that file, and `ferron init` creates a minimal one when it is missing.
+
+### What goes into the package
+
+- **Included**, keeping subfolders: HTML, CSS, JS, MJS, TSX, JSON, WASM, images and fonts, plus `config.toml` and the app icon. `index.html` is required. Your own root `icon.ico` / `icon.png` is shipped unchanged.
+- **Excluded**: hidden files, symlinks, `node_modules`, `package.json`, `package-lock.json`, `jsconfig.json`, `tsconfig*.json`, the root `config`, `dist`, `target`, `coverage`, `test-results` and `playwright-report` folders, and other file types.
+- **Left out as possible secrets**: names such as `credentials*`, `secret*`, `client_secret*`, `service-account*`, `*.pem` and `*.key`. `ferron build` lists what it packaged and what it left out for this reason.
+
+The secret filter only looks at names. Everything packaged can be read by your users, so check the list and never keep secrets in web files.
 
 Packaging runs natively, so build on the OS you are targeting:
 
