@@ -170,10 +170,14 @@ pub(crate) fn safe_path(root: &Path, relative: &str) -> Option<PathBuf> {
 }
 
 fn content_type(path: &Path) -> &'static str {
-    match path.extension().and_then(|value| value.to_str()) {
-        Some("html") => "text/html; charset=utf-8",
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase);
+    match extension.as_deref() {
+        Some("html" | "htm") => "text/html; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
-        Some("js") => "text/javascript; charset=utf-8",
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
         Some("json") => "application/json; charset=utf-8",
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
@@ -182,6 +186,12 @@ fn content_type(path: &Path) -> &'static str {
         Some("webp") => "image/webp",
         Some("woff") => "font/woff",
         Some("woff2") => "font/woff2",
+        Some("ttf") => "font/ttf",
+        Some("otf") => "font/otf",
+        Some("eot") => "application/vnd.ms-fontobject",
+        Some("avif") => "image/avif",
+        Some("bmp") => "image/bmp",
+        Some("wasm") => "application/wasm",
         Some("ico") => "image/x-icon",
         _ => "application/octet-stream",
     }
@@ -228,6 +238,22 @@ mod tests {
         assert_eq!(load(dir.path(), &html, "/C:/Windows/win.ini").0, 403);
         assert_eq!(load(dir.path(), &html, "/a\\..\\b").0, 403);
         assert_eq!(load(dir.path(), &html, "/missing.js").0, 404);
+    }
+
+    #[test]
+    fn content_types_ignore_case() {
+        for (name, expected) in [
+            ("a.MJS", "text/javascript; charset=utf-8"),
+            ("a.htm", "text/html; charset=utf-8"),
+            ("a.Wasm", "application/wasm"),
+            ("a.ttf", "font/ttf"),
+            ("a.otf", "font/otf"),
+            ("a.eot", "application/vnd.ms-fontobject"),
+            ("a.AVIF", "image/avif"),
+            ("a.bmp", "image/bmp"),
+        ] {
+            assert_eq!(content_type(Path::new(name)), expected, "{name}");
+        }
     }
 
     #[test]

@@ -2,8 +2,11 @@ Unicode true
 SetCompressor /SOLID lzma
 RequestExecutionLevel user
 
-!define APP_NAME "App"
-!define APP_VERSION "0.2.0"
+; APP_NAME, APP_VERSION and APP_VERSION_QUAD come from package.json via ferron-package.
+!ifndef APP_NAME | APP_VERSION | APP_VERSION_QUAD
+  !error "Build this installer with 'ferron build'"
+!endif
+!include "..\dist\installer-files.nsh"
 !ifndef APP_EXE_NAME
   !define APP_EXE_NAME "ferron.exe"
 !endif
@@ -11,19 +14,19 @@ RequestExecutionLevel user
   !define SETUP_NAME "ferron-setup.exe"
 !endif
 !define APP_EXE "${APP_EXE_NAME}"
-!define INSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\App"
+!define INSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
 
 Name "${APP_NAME}"
 OutFile "..\dist\${SETUP_NAME}"
 InstallDir "$LOCALAPPDATA\Programs\${APP_NAME}"
 Icon "icon.ico"
 UninstallIcon "icon.ico"
-VIProductVersion "0.2.0.0"
+VIProductVersion "${APP_VERSION_QUAD}"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey "FileDescription" "${APP_NAME} Setup"
 VIAddVersionKey "FileVersion" "${APP_VERSION}"
-VIAddVersionKey "LegalCopyright" "App contributors"
+VIAddVersionKey "LegalCopyright" "${APP_NAME} contributors"
 
 Page directory
 Page instfiles
@@ -33,7 +36,7 @@ UninstPage instfiles
 Section "Install"
   SetOutPath "$INSTDIR"
   File "..\dist\${APP_EXE}"
-  File "..\dist\index.html"
+  !insertmacro InstallWebFiles
   !ifdef HAS_CONFIG
     File "..\dist\config.toml"
   !endif
@@ -56,8 +59,10 @@ SectionEnd
 
 Section "Uninstall"
   Delete "$INSTDIR\${APP_EXE}"
-  Delete "$INSTDIR\index.html"
-  Delete "$INSTDIR\config.toml"
+  !insertmacro UninstallWebFiles
+  !ifdef HAS_CONFIG
+    Delete "$INSTDIR\config.toml"
+  !endif
   Delete "$INSTDIR\icon.ico"
   Delete "$INSTDIR\Uninstall.exe"
   Delete "$DESKTOP\${APP_NAME}.lnk"
