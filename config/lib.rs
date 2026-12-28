@@ -12,8 +12,10 @@ mod lifecycle;
 mod native;
 mod runtime;
 mod server;
-mod watch;
 mod system;
+mod watch;
+mod web;
+mod windows;
 
 use std::path::Path;
 
@@ -60,6 +62,12 @@ impl BrowserWindow {
         } else {
             app::project_root().join(path)
         };
+    }
+
+    /// The page of this window: an `.html` path relative to the app folder.
+    pub fn page(&mut self, path: impl Into<String>) -> &mut Self {
+        self.config.window.page = Some(path.into());
+        self
     }
 
     pub fn title(&mut self, value: impl Into<String>) -> &mut Self {
@@ -110,6 +118,48 @@ impl BrowserWindow {
 
     pub fn resizable(&mut self, value: bool) -> &mut Self {
         self.config.window.resizable = value;
+        self
+    }
+
+    pub fn max_size(&mut self, width: u32, height: u32) -> &mut Self {
+        self.config.window.max_width = Some(width);
+        self.config.window.max_height = Some(height);
+        self
+    }
+
+    pub fn minimizable(&mut self, value: bool) -> &mut Self {
+        self.config.window.minimizable = value;
+        self
+    }
+
+    pub fn maximizable(&mut self, value: bool) -> &mut Self {
+        self.config.window.maximizable = value;
+        self
+    }
+
+    pub fn closable(&mut self, value: bool) -> &mut Self {
+        self.config.window.closable = value;
+        self
+    }
+
+    pub fn focusable(&mut self, value: bool) -> &mut Self {
+        self.config.window.focusable = value;
+        self
+    }
+
+    /// A `.png` or `.ico` path relative to the app folder.
+    pub fn icon(&mut self, path: impl Into<String>) -> &mut Self {
+        self.config.window.icon = Some(path.into());
+        self
+    }
+
+    pub fn persist_state(&mut self, value: bool) -> &mut Self {
+        self.config.window.persist_state = value;
+        self
+    }
+
+    pub fn shadow(&mut self, value: bool) -> &mut Self {
+        self.config.window.shadow = Some(value);
         self
     }
 }

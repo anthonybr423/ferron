@@ -6,7 +6,7 @@ use std::{
 use serde_json::Value;
 use tao::event_loop::EventLoopProxy;
 
-use crate::{AppConfig, BrowserWindow, Runtime, Server, ipc::UiEvent};
+use crate::{AppConfig, BrowserWindow, Runtime, Server, ipc::UiEvent, web::WebCommand};
 
 static CONFIG: OnceLock<AppConfig> = OnceLock::new();
 static PROXY: Mutex<Option<EventLoopProxy<UiEvent>>> = Mutex::new(None);
@@ -29,6 +29,153 @@ pub use crate::lifecycle::{
     is_ready, on_before_quit, on_second_instance, on_will_quit, on_window_all_closed,
     request_single_instance_lock,
 };
+
+pub use crate::windows::{
+    Bounds, WindowEvent, WindowInfo, get_all_windows, on_window_close, on_window_event,
+    window_from_id,
+};
+
+pub use crate::web::{WebEvent, on_new_window, on_web_event, on_will_navigate};
+
+/// Shows another page of the app folder in a window.
+pub fn load_file(id: u32, page: &str) -> Result<(), String> {
+    let url = crate::web::app_page_url(page)?;
+    command(id, WebCommand::Load(url))
+        .then_some(())
+        .ok_or_else(|| "no window with that id".into())
+}
+
+/// Like [`load_file`] for a full URL, which must belong to the app.
+pub fn load_url(id: u32, url: &str) -> bool {
+    crate::web::is_running_app_url(url) && command(id, WebCommand::Load(url.into()))
+}
+
+pub fn go_back(id: u32) -> bool {
+    command(id, WebCommand::GoBack)
+}
+
+pub fn go_forward(id: u32) -> bool {
+    command(id, WebCommand::GoForward)
+}
+
+pub fn reload(id: u32) -> bool {
+    command(id, WebCommand::Reload)
+}
+
+/// `factor` from 0.25 to 5; 1 is the normal size.
+pub fn set_zoom_factor(id: u32, factor: f64) -> bool {
+    crate::web::valid_zoom(factor) && command(id, WebCommand::SetZoom(factor))
+}
+
+/// Opens the print dialog.
+pub fn print(id: u32) -> bool {
+    command(id, WebCommand::Print)
+}
+
+/// Needs a debug build and the window's `devtools` option.
+pub fn open_dev_tools(id: u32) -> bool {
+    command(id, WebCommand::OpenDevTools)
+}
+
+/// Has no effect on Windows.
+pub fn close_dev_tools(id: u32) -> bool {
+    command(id, WebCommand::CloseDevTools)
+}
+
+/// Runs `code` in the page. `reply` receives the result as JSON, or why the
+/// script could not be run, on the UI thread.
+pub fn execute_javascript(
+    id: u32,
+    code: impl Into<String>,
+    reply: impl FnOnce(Result<String, String>) + Send + 'static,
+) -> bool {
+    command(
+        id,
+        WebCommand::ExecuteJavaScript {
+            code: code.into(),
+            reply: Box::new(reply),
+        },
+    )
+}
+
+/// Adds a stylesheet to the current page.
+pub fn insert_css(id: u32, css: impl Into<String>) -> bool {
+    command(id, WebCommand::InsertCss(css.into()))
+}
+
+/// Selects the next match of `text`; `reply` receives whether there was one.
+pub fn find_in_page(
+    id: u32,
+    text: impl Into<String>,
+    forward: bool,
+    reply: impl FnOnce(Result<bool, String>) + Send + 'static,
+) -> bool {
+    command(
+        id,
+        WebCommand::FindInPage {
+            text: text.into(),
+            forward,
+            reply: Box::new(reply),
+        },
+    )
+}
+
+/// Saves the page as a PDF (Windows only). `path` must be absolute.
+pub fn print_to_pdf(
+    id: u32,
+    path: impl Into<PathBuf>,
+    reply: impl FnOnce(Result<(), String>) + Send + 'static,
+) -> bool {
+    let path = path.into();
+    path.is_absolute()
+        && command(
+            id,
+            WebCommand::PrintToPdf {
+                path,
+                reply: Box::new(reply),
+            },
+        )
+}
+
+/// PNG of the visible part of the page (Windows only).
+pub fn capture_page(id: u32, reply: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static) -> bool {
+    command(
+        id,
+        WebCommand::CapturePage {
+            reply: Box::new(reply),
+        },
+    )
+}
+
+fn command(window: u32, command: WebCommand) -> bool {
+    window_from_id(window).is_some() && send(UiEvent::Web { window, command })
+}
+
+/// Like [`emit`], but only to the window with this id.
+/// Returns false when there is no such window.
+pub fn emit_to(id: u32, event: &str, payload: Value) -> bool {
+    window_from_id(id).is_some()
+        && send(UiEvent::EmitTo {
+            window: id,
+            event: event.to_string(),
+            payload,
+        })
+}
+
+/// Moves and resizes a window. Returns false when there is no such window.
+pub fn set_window_bounds(id: u32, bounds: Bounds) -> bool {
+    window_from_id(id).is_some() && send(UiEvent::SetBounds { window: id, bounds })
+}
+
+fn send(event: UiEvent) -> bool {
+    let proxy = PROXY.lock().ok().and_then(|guard| guard.clone());
+    proxy.is_some_and(|proxy| proxy.send_event(event).is_ok())
+}
+
+#[cfg(windows)]
+pub(crate) fn notify_foreground_changed() {
+    send(UiEvent::ForegroundChanged);
+}
 
 /// Requests a quit; `on_before_quit` callbacks may cancel it.
 pub fn quit() -> bool {

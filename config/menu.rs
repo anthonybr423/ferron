@@ -1,9 +1,6 @@
 use std::{collections::HashMap, str::FromStr, sync::Arc};
 
-use tao::{
-    event_loop::EventLoopProxy,
-    window::{Window, WindowId},
-};
+use tao::{event_loop::EventLoopProxy, window::Window};
 use tray_icon::{
     MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{
@@ -14,7 +11,7 @@ use tray_icon::{
 
 use crate::{
     error::{Error, Result},
-    ipc::{IpcRequest, UiEvent},
+    ipc::UiEvent,
 };
 
 pub type Callback = Arc<dyn Fn() + Send + Sync>;
@@ -250,7 +247,7 @@ impl NativeUi {
     }
 
     /// Creates the native objects and forwards their events to the event loop
-    /// as `native.menu` / `native.tray` requests.
+    /// as [`UiEvent::Menu`] / [`UiEvent::Tray`].
     pub(crate) fn install(
         &self,
         window: &Window,
@@ -292,14 +289,11 @@ impl NativeUi {
             );
         }
 
-        let window_id = window.id();
         let menu_proxy = proxy.clone();
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-            let _ = menu_proxy.send_event(native_request(
-                window_id,
-                "native.menu",
-                serde_json::json!({ "id": event.id().0 }),
-            ));
+            let _ = menu_proxy.send_event(UiEvent::Menu {
+                id: event.id().0.clone(),
+            });
         })));
         let tray_proxy = proxy.clone();
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
@@ -315,11 +309,7 @@ impl NativeUi {
                 } => "double_click",
                 _ => return,
             };
-            let _ = tray_proxy.send_event(native_request(
-                window_id,
-                "native.tray",
-                serde_json::json!({ "event": kind }),
-            ));
+            let _ = tray_proxy.send_event(UiEvent::Tray { event: kind });
         }));
 
         Ok(NativeHandles {
@@ -357,17 +347,6 @@ impl NativeHandles {
             Some(menu) => show_context_menu(menu, window),
             None => false,
         }
-    }
-}
-
-fn native_request(window: WindowId, method: &str, params: serde_json::Value) -> UiEvent {
-    UiEvent::Request {
-        window,
-        request: IpcRequest {
-            id: String::new(),
-            method: method.to_owned(),
-            params,
-        },
     }
 }
 

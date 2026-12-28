@@ -8,10 +8,7 @@ use std::{
     sync::{LazyLock, Mutex},
 };
 
-use global_hotkey::{
-    GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
-    hotkey::HotKey,
-};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use serde_json::{Value, json};
 
 use crate::native::{NativeError, NativeResult};
@@ -61,13 +58,30 @@ fn req_string<'a>(params: &'a Value, key: &str, max: usize) -> Result<&'a str, N
 pub fn parse_accelerator(text: &str) -> Result<HotKey, NativeError> {
     if text.is_empty()
         || text.len() > MAX_ACCELERATOR
-        || !text
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '_' | ' ' | '`' | '-' | '=' | '[' | ']' | ';' | '\'' | ',' | '.' | '/' | '\\'))
+        || !text.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(
+                    c,
+                    '+' | '_'
+                        | ' '
+                        | '`'
+                        | '-'
+                        | '='
+                        | '['
+                        | ']'
+                        | ';'
+                        | '\''
+                        | ','
+                        | '.'
+                        | '/'
+                        | '\\'
+                )
+        })
     {
         return Err(invalid("invalid accelerator"));
     }
-    let hotkey = HotKey::from_str(text).map_err(|e| invalid(format!("invalid accelerator: {e}")))?;
+    let hotkey =
+        HotKey::from_str(text).map_err(|e| invalid(format!("invalid accelerator: {e}")))?;
     if hotkey.mods.is_empty() {
         return Err(invalid("accelerator needs at least one modifier"));
     }
@@ -244,7 +258,16 @@ mod tests {
     fn accelerators_are_validated() {
         assert!(parse_accelerator("Ctrl+Shift+K").is_ok());
         assert!(parse_accelerator("Alt+F4").is_ok());
-        for bad in ["", "K", "F5", "Ctrl+", "Ctrl+Nope", "Ctrl+K; calc", "a\0b", &"A+".repeat(40)] {
+        for bad in [
+            "",
+            "K",
+            "F5",
+            "Ctrl+",
+            "Ctrl+Nope",
+            "Ctrl+K; calc",
+            "a\0b",
+            &"A+".repeat(40),
+        ] {
             assert!(parse_accelerator(bad).is_err(), "{bad:?}");
         }
     }
@@ -258,7 +281,10 @@ mod tests {
         assert!(bad("secure.set", json!({"key": "a"})));
         assert!(bad("secure.set", json!({"key": "", "value": "x"})));
         assert!(bad("secure.set", json!({"key": "a\nb", "value": "x"})));
-        assert!(bad("secure.set", json!({"key": "a", "value": "x".repeat(MAX_SECRET + 1)})));
+        assert!(bad(
+            "secure.set",
+            json!({"key": "a", "value": "x".repeat(MAX_SECRET + 1)})
+        ));
         assert!(bad("secure.get", json!({"key": 1})));
         assert!(bad("secure.delete", json!({})));
         assert!(dispatch("a", "nope", &json!({})).is_none());

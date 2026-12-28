@@ -98,7 +98,13 @@ fn notify_second_instance(argv: &[String]) {
 fn lock_path(identifier: &str) -> PathBuf {
     let safe: String = identifier
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     std::env::temp_dir().join(format!("ferron-{safe}.lock"))
 }
@@ -106,7 +112,11 @@ fn lock_path(identifier: &str) -> PathBuf {
 fn token() -> String {
     let mut hasher = RandomState::new().build_hasher();
     hasher.write_u32(std::process::id());
-    format!("{:016x}{:016x}", hasher.finish(), RandomState::new().build_hasher().finish())
+    format!(
+        "{:016x}{:016x}",
+        hasher.finish(),
+        RandomState::new().build_hasher().finish()
+    )
 }
 
 /// Tries to become the only instance. Returns false when another instance is
@@ -125,7 +135,9 @@ pub fn request_single_instance_lock() -> bool {
 }
 
 fn acquire(path: &Path, argv: &[String], on_second: fn(&[String])) -> bool {
-    if let Some((port, secret)) = std::fs::read_to_string(path).ok().and_then(|c| parse_lock(&c))
+    if let Some((port, secret)) = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|c| parse_lock(&c))
         && send_argv(port, &secret, argv)
     {
         return false;
@@ -180,7 +192,12 @@ fn serve(listener: TcpListener, secret: &str, on_second: fn(&[String])) {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
         let mut line = String::new();
         let mut reader = BufReader::new(&stream);
-        if reader.by_ref().take(64 * 1024).read_line(&mut line).is_err() {
+        if reader
+            .by_ref()
+            .take(64 * 1024)
+            .read_line(&mut line)
+            .is_err()
+        {
             continue;
         }
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -191,7 +208,12 @@ fn serve(listener: TcpListener, secret: &str, on_second: fn(&[String])) {
         }
         let argv: Vec<String> = message["argv"]
             .as_array()
-            .map(|items| items.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default();
         let _ = (&stream).write_all(b"ok\n");
         on_second(&argv);
