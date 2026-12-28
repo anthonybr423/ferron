@@ -1,6 +1,8 @@
 //! Window ids, bounds, window events and the snapshot behind
 //! `app::get_all_windows`.
 
+pub(crate) mod native;
+
 use std::{
     fs,
     path::{Component, Path, PathBuf},
