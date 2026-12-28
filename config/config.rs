@@ -15,6 +15,7 @@ pub struct AppConfig {
     pub window: WindowConfig,
     pub server: ServerConfig,
     pub security: SecurityConfig,
+    pub session: SessionConfig,
 }
 
 impl Default for AppConfig {
@@ -26,6 +27,7 @@ impl Default for AppConfig {
             window: WindowConfig::default(),
             server: ServerConfig::default(),
             security: SecurityConfig::default(),
+            session: SessionConfig::default(),
         }
     }
 }
@@ -83,6 +85,48 @@ pub struct WindowConfig {
     pub title_bar_style: TitleBarStyle,
     /// `.html` page relative to the app folder; `None` shows `html`.
     pub page: Option<String>,
+    /// Like Electron's `webPreferences`. Pages cannot change them.
+    pub preferences: WebPreferences,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WebPreferences {
+    /// `.js` file relative to the app folder, run before the page scripts.
+    pub preload: Option<String>,
+    pub javascript: bool,
+    pub user_agent: Option<String>,
+    /// Ctrl +/- and pinch zoom.
+    pub zoom_hotkeys: bool,
+    /// Form autofill (Windows).
+    pub autofill: bool,
+    /// Separate cookies and storage; overrides `[session] partition`.
+    pub partition: Option<String>,
+}
+
+impl Default for WebPreferences {
+    fn default() -> Self {
+        Self {
+            preload: None,
+            javascript: true,
+            user_agent: None,
+            zoom_hotkeys: false,
+            autofill: true,
+            partition: None,
+        }
+    }
+}
+
+/// App-wide network and storage settings.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SessionConfig {
+    /// Stores webview data in `userData/partitions/<name>`.
+    pub partition: Option<String>,
+    /// Keeps cookies and storage in memory only.
+    pub incognito: bool,
+    /// `http://host:port` or `socks5://host:port`.
+    pub proxy: Option<String>,
 }
 
 /// Only macOS has a hidden title bar that keeps the native buttons.
@@ -127,6 +171,7 @@ impl Default for WindowConfig {
             shadow: None,
             title_bar_style: TitleBarStyle::Default,
             page: None,
+            preferences: WebPreferences::default(),
         }
     }
 }
@@ -246,6 +291,21 @@ mod tests {
         assert!(!config.window.frame);
         assert!(config.window.always_on_top && config.window.center);
         assert!(config.window.show && !config.window.fullscreen);
+    }
+
+    #[test]
+    fn session_and_preferences_parse_from_toml() {
+        let config: AppConfig = toml::from_str(
+            "[window.preferences]\npreload = \"preload.js\"\n[session]\nincognito = true",
+        )
+        .unwrap();
+        assert_eq!(
+            config.window.preferences.preload.as_deref(),
+            Some("preload.js")
+        );
+        assert!(config.window.preferences.javascript && config.session.incognito);
+        assert!(toml::from_str::<AppConfig>("[window.preferences]\nsandbox = true").is_err());
+        assert!(toml::from_str::<AppConfig>("[session]\nbogus = 1").is_err());
     }
 
     #[test]

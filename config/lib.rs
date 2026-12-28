@@ -3,6 +3,7 @@ pub mod bundle;
 pub mod ipc;
 pub mod menu;
 pub mod notification;
+pub mod protocol;
 
 pub use serde_json;
 
@@ -12,6 +13,7 @@ mod lifecycle;
 mod native;
 mod runtime;
 mod server;
+mod session;
 mod system;
 mod watch;
 mod web;
@@ -67,6 +69,12 @@ impl BrowserWindow {
     /// The page of this window: an `.html` path relative to the app folder.
     pub fn page(&mut self, path: impl Into<String>) -> &mut Self {
         self.config.window.page = Some(path.into());
+        self
+    }
+
+    /// A `.js` file relative to the app folder, run before the page scripts.
+    pub fn preload(&mut self, path: impl Into<String>) -> &mut Self {
+        self.config.window.preferences.preload = Some(path.into());
         self
     }
 

@@ -6,7 +6,10 @@ use std::{
 use serde_json::Value;
 use tao::event_loop::EventLoopProxy;
 
-use crate::{AppConfig, BrowserWindow, Runtime, Server, ipc::UiEvent, web::WebCommand};
+use crate::{
+    AppConfig, BrowserWindow, Runtime, Server, ipc::UiEvent, session::SessionCommand,
+    web::WebCommand,
+};
 
 static CONFIG: OnceLock<AppConfig> = OnceLock::new();
 static PROXY: Mutex<Option<EventLoopProxy<UiEvent>>> = Mutex::new(None);
@@ -36,6 +39,70 @@ pub use crate::windows::{
 };
 
 pub use crate::web::{WebEvent, on_new_window, on_web_event, on_will_navigate};
+
+pub use crate::session::{
+    Cookie, PermissionKind, on_download_done, on_permission_request, on_will_download,
+};
+
+/// Cookies of a window's session, all of them or those sent to `url`.
+pub fn get_cookies(
+    id: u32,
+    url: Option<&str>,
+    reply: impl FnOnce(Result<Vec<Cookie>, String>) + Send + 'static,
+) -> bool {
+    session_command(
+        id,
+        SessionCommand::Cookies {
+            url: url.map(Into::into),
+            reply: Box::new(reply),
+        },
+    )
+}
+
+pub fn set_cookie(
+    id: u32,
+    cookie: Cookie,
+    reply: impl FnOnce(Result<(), String>) + Send + 'static,
+) -> bool {
+    session_command(
+        id,
+        SessionCommand::SetCookie {
+            cookie,
+            reply: Box::new(reply),
+        },
+    )
+}
+
+pub fn delete_cookie(
+    id: u32,
+    cookie: Cookie,
+    reply: impl FnOnce(Result<(), String>) + Send + 'static,
+) -> bool {
+    session_command(
+        id,
+        SessionCommand::DeleteCookie {
+            cookie,
+            reply: Box::new(reply),
+        },
+    )
+}
+
+/// Removes cookies, cache and storage of the window's session.
+pub fn clear_browsing_data(
+    id: u32,
+    reply: impl FnOnce(Result<(), String>) + Send + 'static,
+) -> bool {
+    session_command(
+        id,
+        SessionCommand::ClearBrowsingData {
+            reply: Box::new(reply),
+        },
+    )
+}
+
+fn session_command(id: u32, session: SessionCommand) -> bool {
+    command(id, WebCommand::Session(session))
+}
 
 /// Shows another page of the app folder in a window.
 pub fn load_file(id: u32, page: &str) -> Result<(), String> {
