@@ -8,6 +8,7 @@
 | --- | --- |
 | `invoke(method, params = {})` | Calls a Rust method. Returns a promise; rejects with an `Error` whose `code` is one of the error codes below |
 | `on(event, callback)` | Subscribes to a Rust event. Returns an unsubscribe function |
+| `send(channel, params = {})` | Sends a message to the Rust listeners (`ipc::on`), without an answer. The channel must be in `allowed_methods`; otherwise it is dropped silently. It never calls built-in methods |
 | `off(event, callback?)` | Removes one listener, or all listeners of `event` when no callback is given |
 | `platform` | `std::env::consts::OS` (`"windows"`, `"linux"`, `"macos"`) |
 
@@ -24,6 +25,7 @@ Menu and tray activity also fires DOM events on `window`: `ferron:menu` (`detail
 | `native_error` | The OS call failed (dialog, clipboard, path, shell) |
 | `notification_failed` | The notification could not be shown |
 | `unsupported` | The platform does not have this feature |
+| `busy` | 64 handler calls are already running, a dialog is already open, or no thread could be started. A `handle_once` handler is kept |
 | `window_open_failed` | `window.open` options were invalid or the window could not be created |
 
 ## IPC methods
@@ -88,7 +90,24 @@ Used in `[window]` and in `window.open` (which inherits `[window]`).
 | `rounded_corners` | Windows 11 only |
 | `background_material` | `"none"`, `"mica"`, `"acrylic"` or `"tabbed"`; Windows 11 22H2 only. Needs `transparent = true` and a page without an opaque background |
 
-`devtools` is also ignored in `window.open`.
+`devtools` and `preferences` are also ignored in `window.open`; new windows inherit `[window.preferences]`.
+
+### Web preferences and preload
+
+`[window.preferences]`, set by `config.toml` or Rust only:
+
+| Option | Notes |
+| --- | --- |
+| `preload` | `.js` file inside the app folder, run in the top frame before the page scripts and after `window.ferron` exists. Also `BrowserWindow::preload(path)`. Read when the window is created |
+| `javascript` | `false` disables JavaScript, including the bridge |
+| `user_agent` | Replaces the user agent |
+| `zoom_hotkeys` | Ctrl +/- and pinch zoom (default `false`) |
+| `autofill` | Form autofill, Windows (default `true`) |
+| `partition` | Own data folder, `userData/partitions/<name>` |
+
+The preload shares the page's JavaScript world: there is no isolated context, so there is no `contextBridge`. Do not keep secrets in it, and expect the page to be able to change built-ins it relies on.
+
+Not supported by the `wry` version in use: `sandbox` and `contextIsolation` switches, spellcheck, fonts and default encoding, `nodeIntegration` (there is no Node.js).
 
 Windows opened by a page (`window.open` method or the browser's `window.open`) are limited:
 
@@ -225,12 +244,47 @@ Rust only unless listed in Page methods. `id` is the window id; each function re
 
 Not supported: reading the DevTools state or closing DevTools on Windows (WebView2 has no API for either), removing inserted CSS, capturing a region, and `printToPDF`, silent printing, match counts and `capturePage` on Linux and macOS (no `wry` API).
 
+### Session
+
+Rust only. Nothing here is reachable from a page.
+
+`[session]` in `config.toml` (app-wide):
+
+| Option | Notes |
+| --- | --- |
+| `partition` | Stores webview data in `userData/partitions/<name>` (letters, digits, `-`, `_`, `.`). Without it the webview default is used (on Windows, a folder next to the executable). Setting it on an existing app starts with empty storage |
+| `incognito` | Cookies and storage in memory only |
+| `proxy` | `http://host:port` or `socks5://host:port`, without authentication. Not supported on macOS (startup error) |
+
+| Item | Description |
+| --- | --- |
+| `app::get_cookies(id, url: Option<&str>, |Result<Vec<Cookie>, String>|)` | Cookies of the window's session |
+| `app::set_cookie(id, Cookie, |result|)` / `delete_cookie(...)` | `name` and `domain` are required (`ferron.localhost` for app pages on Windows) |
+| `app::clear_browsing_data(id, |result|)` | Everything: cookies, cache and storage. Selective clearing is not available |
+| `app::on_will_download(|id, url, &mut PathBuf| -> bool)` | **Every download is refused unless a callback exists and all return `true`.** The path may be changed and must stay absolute |
+| `app::on_download_done(|id, url, Option<&Path>, success|)` | No path on macOS |
+| `app::on_permission_request(|id, PermissionKind| -> bool)` | Camera, microphone, geolocation, notifications, clipboard read etc. **Refused unless a callback allows.** Autoplay and pointer lock keep the webview default. Which kinds are reported depends on the platform. On Windows the answer is never saved in the profile, so the callback is asked each time; a runtime too old for that always denies. Decisions already saved in a profile by an earlier version still apply until the data is cleared |
+
+The functions taking an `id` return `false` if there is no such window; replies run on the UI thread. On Linux, once a second window uses a partition, downloads of that partition are refused for the rest of the run: the engine cannot tell which window asked. On macOS `partition` is an error.
+
+### `ferron::protocol`
+
+`protocol::handle(scheme, |Request { method, url, headers, body }| -> Response)` serves a custom protocol (`scheme://localhost/`, or `http://<scheme>.localhost/` on Windows) on a separate thread. Other hosts get `403`; on Windows the webview also captures real hosts such as `http://<scheme>.example.com`, which therefore cannot be reached. Headers come from the page: do not trust them. At most 64 requests run at once (`503` after that). On Linux only `GET` and `HEAD` are accepted (`501`), because request bodies are not available; register before `when_ready`. `Response::new(content_type, body)` has status 200. `ferron`, `http`, `https`, `file`, `data` and the like are refused. Only the app's origin gets CORS access. The default CSP blocks custom schemes: add the one you use to `[security] csp`. Navigation to them stays blocked.
+
+Not supported with the `wry` version in use: `webRequest` interception, certificate verification, client certificates, proxy authentication, download progress or cancellation, changing the proxy at runtime, clearing only cache or only one storage type, and streaming responses. There is no built-in HTTP client: call your preferred crate inside an `ipc::handle`, which does not block the windows, and validate the URL there.
+
 ### `ferron::ipc`
 
 | Item | Description |
 | --- | --- |
 | `ipc::handle(method, |params: Value| -> Result<Value, String>)` | Registers or replaces a handler, like `ipcMain.handle`. `Err(msg)` rejects with `handler_error`. Register before `when_ready` |
+| `ipc::handle_from(method, |window_id, params|)` | Same, with the id of the calling window |
+| `ipc::handle_once(method, ...)` / `ipc::remove_handler(method)` | Like `handleOnce` / `removeHandler`. Removing a handler that replaced a built-in method restores the built-in |
+| `ipc::on(channel, |window_id, params|) -> u64` / `ipc::once(...)` | Messages from `ferron.send`. Listeners run one message at a time, in order; at most 1024 wait |
+| `ipc::remove_listener(id)` / `ipc::remove_all_listeners(channel)` | |
 | `IpcRequest`, `IpcResponse`, `IpcError` | Serializable wire types (`{ id, method, params }` / `{ id, result \| error }`) |
+
+Handlers run on worker threads, concurrently, so they can block (files, network) without freezing the windows. Reply to the sender later with `app::emit_to(window_id, ...)`. On Windows the `dialog.*` methods also run off the UI thread (one at a time, not modal); on Linux and macOS they still block it. Calling OS UI APIs that require the main thread from a handler is not safe. `MessagePort` is not supported.
 
 ### `BrowserWindow`
 
@@ -258,6 +312,12 @@ x, y, center, frame, transparent, always_on_top, fullscreen, show, skip_taskbar,
 max_width, max_height, parent, modal, minimizable, maximizable, closable,
 focusable, icon, persist_state, shadow, title_bar_style, page, kiosk,
 opacity, movable, fullscreenable, rounded_corners, background_material
+
+[window.preferences]
+preload, javascript, user_agent, zoom_hotkeys, autofill, partition
+
+[session]
+partition, incognito, proxy
 
 [server]
 enabled = false              # legacy TCP server

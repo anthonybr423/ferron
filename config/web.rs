@@ -287,6 +287,7 @@ pub(crate) enum WebCommand {
     CapturePage {
         reply: Reply<Result<Vec<u8>, String>>,
     },
+    Session(crate::session::SessionCommand),
 }
 
 pub(crate) fn valid_zoom(factor: f64) -> bool {
@@ -390,6 +391,7 @@ pub(crate) fn run(webview: &WebView, zoom: &Cell<f64>, devtools: bool, command: 
         WebCommand::FindStep { forward, reply } => printing::find_step(webview, forward, reply),
         WebCommand::StopFind => printing::stop_find(webview),
         WebCommand::CapturePage { reply } => capture_page(webview, reply),
+        WebCommand::Session(command) => crate::session::run(webview, command),
     }
     #[cfg(not(debug_assertions))]
     let _ = devtools;

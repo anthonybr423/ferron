@@ -21,11 +21,15 @@ use wry::{WebView, WebViewBuilder};
 use crate::config::TitleBarStyle;
 use crate::{
     config::{AppConfig, DEFAULT_METHODS, SecurityConfig, WindowConfig},
-    ipc::{IpcRequest, IpcResponse, UiEvent, dispatch, emit_script, is_registered},
+    ipc::{
+        IpcRequest, IpcResponse, UiEvent, deliver, dispatch, emit_script, is_registered, run_dialog,
+    },
     menu::{NativeHandles, NativeUi, context_menu_script},
     native_window::{self, WindowCommand},
     notification::Notification,
+    protocol,
     server::{self, Server},
+    session::{self, Session},
     system,
     web::{self, WebEvent},
     windows::{
@@ -73,6 +77,7 @@ struct Web {
     html: PathBuf,
     csp: String,
     context_menu: bool,
+    session: Session,
 }
 
 fn protocol_response(
@@ -140,7 +145,14 @@ impl Runtime {
             html: self.config.html.clone(),
             csp: self.config.security.csp.clone(),
             context_menu: self.native.has_context_menu(),
+            session: Session {
+                identifier: self.config.identifier.clone(),
+                config: self.config.session.clone(),
+            },
         };
+        web.session
+            .validate()
+            .map_err(crate::error::Error::Window)?;
 
         web::set_base(web.root.clone(), web.start_url.clone());
 
@@ -424,10 +436,27 @@ impl Runtime {
                         emit(&entry.webview, "ferron:tray", &detail);
                     }
                 }
+                Event::UserEvent(UiEvent::Respond {
+                    window: id,
+                    response,
+                }) => {
+                    if let Some(entry) = windows.get(&id) {
+                        respond(&entry.webview, response);
+                    }
+                }
                 Event::UserEvent(UiEvent::Request {
                     window: id,
                     request,
                 }) => {
+                    // `ferron.send` has no id and gets no answer.
+                    if request.id.is_empty() {
+                        if let Some(entry) = windows.get(&id)
+                            && security.is_allowed(&request.method)
+                        {
+                            deliver(entry.key, &request.method, request.params);
+                        }
+                        return;
+                    }
                     if !is_permitted(
                         &security,
                         &request.method,
@@ -446,10 +475,23 @@ impl Runtime {
                         }
                         return;
                     }
-                    if let Some(response) = dispatch(&request) {
-                        if let Some(entry) = windows.get(&id) {
-                            respond(&entry.webview, response);
-                        }
+                    let Some(sender) = windows.get(&id).map(|entry| entry.key) else {
+                        return;
+                    };
+                    let reply = proxy.clone();
+                    let reply = move |response| {
+                        let _ = reply.send_event(UiEvent::Respond {
+                            window: id,
+                            response,
+                        });
+                    };
+                    if dispatch(&request, sender, reply.clone()) {
+                        return;
+                    }
+                    // Dialogs block their thread. Elsewhere than Windows they
+                    // must stay on the UI thread.
+                    if cfg!(windows) && request.method.starts_with("dialog.") {
+                        run_dialog(identifier.clone(), request, reply);
                         return;
                     }
                     if request.method == "window.close" {
@@ -1156,7 +1198,7 @@ fn set_progress(_: &Window, _: ProgressMode, _: u64) -> Result<(), &'static str>
 }
 
 /// Options a page cannot change: each would let it trap the user or debug itself.
-const HOST_ONLY_OPTIONS: [&str; 8] = [
+const HOST_ONLY_OPTIONS: [&str; 9] = [
     "devtools",
     "closable",
     "focusable",
@@ -1165,6 +1207,7 @@ const HOST_ONLY_OPTIONS: [&str; 8] = [
     "opacity",
     "movable",
     "fullscreenable",
+    "preferences",
 ];
 
 /// Overlays renderer-provided options onto the base window configuration.
@@ -1334,20 +1377,39 @@ fn create_window(
     let loads = Arc::new(web::LoadTracker::default());
     let cancelled_loads = loads.clone();
     let (root, html, csp) = (web.root.clone(), web.html.clone(), web.csp.clone());
-    let mut builder = WebViewBuilder::new()
+    let preferences = &config.preferences;
+    let preload = match &preferences.preload {
+        Some(path) => {
+            Some(session::preload_script(&web.root, path).map_err(crate::error::Error::Window)?)
+        }
+        None => None,
+    };
+    let mut context = web
+        .session
+        .take_context(preferences)
+        .map_err(crate::error::Error::Window)?;
+    // Only WebKitGTK remembers the protocols and handlers of a shared context.
+    let shared = context
+        .as_ref()
+        .is_some_and(|context| context.web.is_custom_protocol_registered("ferron"));
+    let registered: Vec<_> = protocol::schemes()
+        .into_iter()
+        .filter(|scheme| {
+            context
+                .as_ref()
+                .is_some_and(|context| context.web.is_custom_protocol_registered(scheme))
+        })
+        .collect();
+    let ambiguous = context.as_ref().map(session::Context::ambiguous);
+    let builder = match &mut context {
+        Some(context) => WebViewBuilder::new_with_web_context(&mut context.web),
+        None => WebViewBuilder::new(),
+    };
+    let mut builder = builder
         .with_url(&url)
         .with_devtools(config.devtools)
         .with_transparent(config.transparent)
         .with_initialization_script(bridge_script())
-        .with_custom_protocol("ferron".into(), move |_id, request| {
-            protocol_response(
-                &root,
-                &html,
-                &csp,
-                request.method().as_str(),
-                &request.uri().to_string(),
-            )
-        })
         .with_initialization_script(web::dom_ready_script())
         .with_navigation_handler(move |url| {
             // Only WebView2 reports a cancelled navigation as finished.
@@ -1424,6 +1486,26 @@ fn create_window(
     if web.context_menu {
         builder = builder.with_initialization_script(context_menu_script());
     }
+    // After the bridge, so that the preload can use `window.ferron`.
+    if let Some(script) = preload {
+        builder = builder.with_initialization_script(script);
+    }
+    if !shared {
+        builder = builder.with_custom_protocol("ferron".into(), move |_id, request| {
+            protocol_response(
+                &root,
+                &html,
+                &csp,
+                request.method().as_str(),
+                &request.uri().to_string(),
+            )
+        });
+    }
+    builder = protocol::register(builder, &web.start_url, &registered);
+    builder = web
+        .session
+        .apply(builder, key, preferences, !shared, ambiguous)
+        .map_err(crate::error::Error::Window)?;
 
     #[cfg(any(
         target_os = "windows",
@@ -1444,6 +1526,9 @@ fn create_window(
         let vbox = window.default_vbox().expect("a GTK window container");
         builder.build_gtk(vbox)?
     };
+    session::keep_context(context);
+    #[cfg(windows)]
+    session::watch_permissions(&webview, key).map_err(crate::error::Error::Window)?;
     Ok(WindowEntry {
         key,
         maximized: Cell::new(window.is_maximized()),
@@ -1507,6 +1592,12 @@ fn bridge_script() -> String {
     pending.set(id, {{ resolve, reject }});
     window.ipc.postMessage(JSON.stringify({{ id, method, params }}));
   }});
+  const send = (channel, params = {{}}) => {{
+    if (typeof channel !== 'string' || !channel) {{
+      throw new TypeError('An IPC channel name is required');
+    }}
+    window.ipc.postMessage(JSON.stringify({{ id: '', method: channel, params }}));
+  }};
   window.__ferronReceive = (response) => {{
     const request = pending.get(response.id);
     if (!request) return;
@@ -1538,7 +1629,7 @@ fn bridge_script() -> String {
     }}
   }};
   Object.defineProperty(window, 'ferron', {{
-    value: Object.freeze({{ invoke, on, off, platform: {} }}),
+    value: Object.freeze({{ invoke, send, on, off, platform: {} }}),
   }});
 }})();"#,
         serde_json::to_string(std::env::consts::OS).unwrap_or_else(|_| "\"unknown\"".into())
@@ -1553,7 +1644,7 @@ mod tests {
     fn bridge_exposes_invoke_events_and_platform() {
         let script = bridge_script();
         assert!(script.contains("__ferronEmit"));
-        assert!(script.contains("invoke, on, off, platform"));
+        assert!(script.contains("invoke, send, on, off, platform"));
         assert!(script.contains(std::env::consts::OS));
     }
 
@@ -1642,6 +1733,9 @@ mod tests {
         assert!(merged.closable && merged.focusable && !merged.persist_state);
         assert!(!merged.kiosk && merged.movable && merged.fullscreenable);
         assert_eq!(merged.opacity, None);
+        let params = json!({"preferences": {"preload": "x.js", "partition": "other"}});
+        let merged = merge_window_config(&base, &params, Some(2)).unwrap();
+        assert!(merged.preferences.preload.is_none() && merged.preferences.partition.is_none());
         for unknown in ["titleBarOverlay", "vibrancy"] {
             let params = json!({ unknown: true });
             assert!(

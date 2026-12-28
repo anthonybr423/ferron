@@ -186,6 +186,11 @@ interface Ferron {
       : [params: FerronMethods[M][0]]
   ): Promise<FerronMethods[M][1]>;
   invoke<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
+  /**
+   * Sends a message to the Rust listeners of `channel` (`ipc::on`), without an
+   * answer. The channel must be in `allowed_methods`.
+   */
+  send(channel: string, params?: unknown): void;
   /** Listens to window events, or to events sent from Rust with `app::emit`. */
   on<E extends keyof FerronWindowEvents>(
     event: E,
