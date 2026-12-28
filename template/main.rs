@@ -1,5 +1,5 @@
-use ferron::{BrowserWindow, app, ipc};
 use ferron::serde_json::json;
+use ferron::{BrowserWindow, app, ipc};
 
 fn create_window() -> BrowserWindow {
     let mut win = BrowserWindow::new(800, 600);
