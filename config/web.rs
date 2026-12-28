@@ -235,7 +235,7 @@ impl LoadTracker {
         let ordering = Ordering::Relaxed;
         let cancelled = self
             .cancelled
-            .fetch_update(ordering, ordering, |count| count.checked_sub(1));
+            .try_update(ordering, ordering, |count| count.checked_sub(1));
         cancelled.is_err() && self.loading.swap(false, ordering)
     }
 }

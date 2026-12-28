@@ -17,7 +17,7 @@ fn main() {
 
     // Rust -> JS: window.ferron.on('tick', (n) => console.log(n))
     std::thread::spawn(|| {
-        for n in 0.. {
+        for n in 0..=u64::MAX {
             std::thread::sleep(std::time::Duration::from_secs(5));
             app::emit("tick", json!(n));
         }

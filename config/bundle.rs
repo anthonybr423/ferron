@@ -81,7 +81,9 @@ fn decode_png(reader: impl io::Read) -> io::Result<Rgba> {
     let data = match info.color_type {
         png::ColorType::Rgba => buffer,
         png::ColorType::Rgb => buffer
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
             .collect(),
         png::ColorType::Grayscale => buffer
@@ -89,7 +91,9 @@ fn decode_png(reader: impl io::Read) -> io::Result<Rgba> {
             .flat_map(|&value| [value, value, value, 255])
             .collect(),
         png::ColorType::GrayscaleAlpha => buffer
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[0], pixel[0], pixel[0], pixel[1]])
             .collect(),
         png::ColorType::Indexed => return Err(invalid("unsupported PNG color type")),
