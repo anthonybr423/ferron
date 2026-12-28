@@ -64,6 +64,34 @@ pub struct WindowConfig {
     pub fullscreen: bool,
     pub show: bool,
     pub skip_taskbar: bool,
+    pub max_width: Option<u32>,
+    pub max_height: Option<u32>,
+    /// Id of the window that owns this one.
+    pub parent: Option<u32>,
+    /// Blocks the parent while visible (Windows only).
+    pub modal: bool,
+    pub minimizable: bool,
+    pub maximizable: bool,
+    pub closable: bool,
+    pub focusable: bool,
+    /// `.png` or `.ico` file, relative to the app folder.
+    pub icon: Option<String>,
+    /// Remembers size, position and maximized state of the first window.
+    pub persist_state: bool,
+    /// `None` keeps the platform default.
+    pub shadow: Option<bool>,
+    pub title_bar_style: TitleBarStyle,
+    /// `.html` page relative to the app folder; `None` shows `html`.
+    pub page: Option<String>,
+}
+
+/// Only macOS has a hidden title bar that keeps the native buttons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TitleBarStyle {
+    #[default]
+    Default,
+    Hidden,
 }
 
 impl Default for WindowConfig {
@@ -86,6 +114,19 @@ impl Default for WindowConfig {
             fullscreen: false,
             show: true,
             skip_taskbar: false,
+            max_width: None,
+            max_height: None,
+            parent: None,
+            modal: false,
+            minimizable: true,
+            maximizable: true,
+            closable: true,
+            focusable: true,
+            icon: None,
+            persist_state: false,
+            shadow: None,
+            title_bar_style: TitleBarStyle::Default,
+            page: None,
         }
     }
 }

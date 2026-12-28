@@ -23,11 +23,12 @@ Menu and tray activity also fires DOM events on `window`: `ferron:menu` (`detail
 | `handler_error` | A handler registered with `ipc::handle` returned `Err` |
 | `native_error` | The OS call failed (dialog, clipboard, path, shell) |
 | `notification_failed` | The notification could not be shown |
+| `unsupported` | The platform does not have this feature |
 | `window_open_failed` | `window.open` options were invalid or the window could not be created |
 
 ## IPC methods
 
-Only methods in `allowed_methods` are callable. Default allowlist: every `app.*` and `window.*` method in the first two tables.
+Only methods in `allowed_methods` are callable. Default allowlist: every `app.*` and `window.*` method in the first two tables. The one exception is `menu.context`: with the default list, it is also callable when the app declares a context menu. A customized list must include it, and so must an `ipc::handle("menu.context")` handler.
 
 ### app
 
@@ -47,8 +48,100 @@ Only methods in `allowed_methods` are callable. Default allowlist: every `app.*`
 | `window.setAlwaysOnTop` | `{ value }` (default `true`) | `null` |
 | `window.setTitle` | `{ title }` string | `null` |
 | `window.setSize` | `{ width, height }` positive integers | `null` |
-| `window.open` | any `[window]` option except `devtools` | id string of the new window |
-| `window.close` | none | `null`; the app exits when the last window closes |
+| `window.open` | `[window]` options (see Window options) | id string of the new window |
+| `window.close` | none | `null`; the app exits when the last window closes. Ignored while the close is refused (see window events) |
+
+The methods below are **not** in the default allowlist; add the ones you use to `allowed_methods`. Ids are the strings returned by `window.open` (the first window is `"1"`). A window info is `{ id, title, focused, visible, maximized, bounds }`; bounds are `{ x, y, width, height }` of the whole window, frame included, in logical pixels (`bounds` is `null` where the platform does not report positions, as on Wayland).
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `window.getAll` | none | window info of every window, ordered by id |
+| `window.fromId` | `{ id }` | window info, or `null` |
+| `window.getBounds` | `{ id? }` (default: the calling window) | bounds |
+| `window.setBounds` | `{ id?, x?, y?, width?, height? }`; at least one of the four, integers, `x`/`y` within +-32767, `width`/`height` 1 to 16384 | `null` |
+| `window.setPreventClose` | `{ value }` boolean; calling window only | `null` |
+| `window.setProgressBar` | `{ progress, mode? }`; `progress` 0 to 1, or -1 to remove; `mode` is `normal`, `indeterminate`, `paused` or `error`. Calling window; Windows and macOS | `null` |
+| `window.setOverlayIcon` | `{ icon }`; path relative to the app folder (`.png`/`.ico`), or `null` to remove. Calling window; Windows only | `null` |
+
+### Window options
+
+Used in `[window]` and in `window.open` (which inherits `[window]`).
+
+| Option | Notes |
+| --- | --- |
+| `max_width`, `max_height` | Set both, from 1 to 16384, not below the minimum. The default minimum is 760x520: lower `min_width`/`min_height` too for a small window |
+| `minimizable`, `maximizable` | No effect on Linux |
+| `closable` | `false` disables the close button. `window.close` still works. Ignored in `window.open` |
+| `focusable` | Ignored in `window.open` |
+| `parent` | Window id; the child stays above it and closes with it, without its own close callbacks. A page may only pass its own id |
+| `modal` | Needs `parent` and `show = true`. Blocks the parent while visible on Windows; elsewhere it is only a child window |
+| `icon` | `.png` or `.ico` inside the app folder. No effect on macOS |
+| `persist_state` | First window only: saves size, position and maximized state to `userData/window-state.json` on close and quit. Ignored in `window.open` |
+| `shadow` | Windows (frameless windows only) and macOS |
+| `title_bar_style` | `"default"` or `"hidden"`; `hidden` keeps the native buttons over the page and has an effect on macOS only |
+
+`devtools` is also ignored in `window.open`.
+
+Windows opened by a page (`window.open` method or the browser's `window.open`) are limited:
+
+- at most 16 open at once;
+- a `modal` must be at least 200x150 and not transparent. It is centered (`x`/`y` are ignored), cannot be minimized, and `window.setSize`/`setBounds` cannot shrink it below that or move it off screen.
+
+`window.open` with `page` is also subject to `app::on_new_window` and `app::on_will_navigate`.
+
+`page` is the page of the window: an `.html` file relative to the app folder, optionally with `?query` or `#hash`. Without it the window shows `html`.
+
+Not supported by the `tao`/`wry` versions in use: kiosk, opacity, movable, fullscreenable, title bar overlay, vibrancy, background material and rounded corner control. They are unknown options and are rejected.
+
+### Window events
+
+Each page receives the events of its own window through `window.ferron.on`. No allowlist entry is needed to listen.
+
+| Event | Payload |
+| --- | --- |
+| `close` | `{ id }`; a close was requested by the user or by `window.close` |
+| `focus` / `blur` | `{ id }` |
+| `resize` | `{ id, width, height }` (outer size) |
+| `move` | `{ id, x, y }` (outer position) |
+| `maximize` / `unmaximize` | `{ id }` |
+
+Events are delivered asynchronously, so a `close` listener cannot cancel by itself. Set the flag beforehand, then release it to close:
+
+```js
+await ferron.invoke('window.setPreventClose', { value: true }); // must be allowlisted
+ferron.on('close', async () => {
+  if (await reallyClose()) {
+    await ferron.invoke('window.setPreventClose', { value: false });
+    await ferron.invoke('window.close');
+  }
+});
+```
+
+The flag is cleared when the page reloads. It does not block `app::quit()`, and quitting does not emit `close`.
+
+### Page methods
+
+Not in the default allowlist. They act on the calling window only.
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `window.loadURL` | `{ page }`; `.html` path relative to the app folder. External URLs are refused | `null` |
+| `window.reload` / `goBack` / `goForward` | none | `null` |
+| `window.canGoBack` / `canGoForward` | none | boolean |
+| `window.setZoomFactor` | `{ factor }` 0.25 to 5 | `null` |
+| `window.getZoomFactor` | none | number |
+| `window.print` | none | `null`; opens the print dialog |
+
+### Page events
+
+| Event | Payload | Notes |
+| --- | --- | --- |
+| `dom-ready` | `{ id }` | |
+| `did-finish-load` | `{ id, url }` | On Windows it also follows a load that failed after it started |
+| `will-navigate` | `{ id, url }` | Navigation inside the app, including `loadURL` and history; not the first load. Cancel it from Rust with `app::on_will_navigate`; the JS event is a notice only. On Linux and macOS frames are included |
+| `new-window` | `{ id, url }` | The page called the browser's `window.open` or followed a `target="_blank"` link |
+
+The browser's own popups are always denied, so `window.open()` returns `null`. For an app page Ferron opens a new app window instead, if `window.open` is in `allowed_methods` and no `app::on_new_window` or `app::on_will_navigate` callback refuses it. Other URLs open nothing.
 
 ### dialog
 
@@ -81,7 +174,7 @@ Only methods in `allowed_methods` are callable. Default allowlist: every `app.*`
 | Method | Params | Result |
 | --- | --- | --- |
 | `notification.show` | `{ title, body? }`; `title` must be non-blank | `null` |
-| `menu.context` | none | Shows the context menu set with `set_context_menu`; returns whether it was shown |
+| `menu.context` | none | Shows the context menu set with `set_context_menu`; returns whether it was shown. Allowed automatically when a context menu is declared and the allowlist is the default |
 
 String parameters must not contain NUL bytes and are limited to 1,000,000 bytes.
 
@@ -93,6 +186,31 @@ String parameters must not contain NUL bytes and are limited to 1,000,000 bytes.
 | --- | --- |
 | `app::when_ready(create_window: impl FnOnce() -> BrowserWindow)` | Loads `config.toml`, builds the window and runs the event loop |
 | `app::emit(event: &str, payload: serde_json::Value) -> bool` | Sends an event to every window; thread-safe; `false` if the app is not running |
+| `app::emit_to(id: u32, event, payload) -> bool` | Sends an event to one window; `false` if there is no such window |
+| `app::get_all_windows() -> Vec<WindowInfo>` / `app::window_from_id(id) -> Option<WindowInfo>` | Snapshot of the open windows |
+| `app::set_window_bounds(id, Bounds) -> bool` | Moves and resizes a window; read bounds from `WindowInfo::bounds` |
+| `app::on_window_close(|id| -> bool)` | Return `false` to keep the window open |
+| `app::on_window_event(|id, WindowEvent|)` | `Focus`, `Blur`, `Resize { width, height }`, `Move { x, y }`, `Maximize`, `Unmaximize`. Callbacks run on the UI thread |
+
+### Web contents
+
+Rust only unless listed in Page methods. `id` is the window id; each function returns `false` if there is no such window. Replies run on the UI thread: do not block it waiting for them.
+
+| Item | Description |
+| --- | --- |
+| `app::load_file(id, page) -> Result<(), String>` / `app::load_url(id, url)` | Only pages of the app |
+| `app::go_back(id)` / `go_forward(id)` / `reload(id)` / `print(id)` | |
+| `app::set_zoom_factor(id, factor)` | 0.25 to 5 |
+| `app::execute_javascript(id, code, |result| ...)` | `Ok(json)`, or `Err` if the script could not be run. On Windows an exception yields `Ok("null")` |
+| `app::insert_css(id, css)` | Lasts until the page changes; works without `'unsafe-inline'` |
+| `app::find_in_page(id, text, forward, |result| ...)` | Uses the engine's `window.find`: selects one match, no match count or highlight of all |
+| `app::print_to_pdf(id, absolute_path, |result| ...)` | Windows only |
+| `app::capture_page(id, |png| ...)` | Windows only; visible area, PNG bytes. A hidden or minimized window may never reply |
+| `app::open_dev_tools(id)` / `close_dev_tools(id)` | Debug builds and `devtools = true` only; closing has no effect on Windows |
+| `app::on_web_event(|id, &WebEvent|)` | `DomReady`, `DidFinishLoad`, `WillNavigate`, `NewWindow` |
+| `app::on_will_navigate(|id, url| -> bool)` / `app::on_new_window(|id, url| -> bool)` | Return `false` to refuse |
+
+Not supported with the `tao`/`wry` versions in use: reading the DevTools state (not available on Windows), removing inserted CSS, `stopFindInPage` and match counts, `printToPDF` options, silent printing, capturing a region, and `printToPDF`/`capturePage` on Linux and macOS (no `wry` API).
 
 ### `ferron::ipc`
 
@@ -103,7 +221,7 @@ String parameters must not contain NUL bytes and are limited to 1,000,000 bytes.
 
 ### `BrowserWindow`
 
-`BrowserWindow::new(width, height)` plus: `load_file(path)`, `title`, `position((x, y))`, `center`, `frame`, `transparent`, `always_on_top`, `fullscreen`, `show`, `skip_taskbar`, `resizable` (chainable, take `&mut self`), and `set_menu(Menu)`, `set_context_menu(Menu)`, `set_tray(Tray)`.
+`BrowserWindow::new(width, height)` plus: `load_file(path)`, `page(path)`, `title`, `position((x, y))`, `center`, `frame`, `transparent`, `always_on_top`, `fullscreen`, `show`, `skip_taskbar`, `resizable`, `max_size(w, h)`, `minimizable`, `maximizable`, `closable`, `focusable`, `icon(path)`, `persist_state`, `shadow` (chainable, take `&mut self`), and `set_menu(Menu)`, `set_context_menu(Menu)`, `set_tray(Tray)`.
 
 ### `ferron::menu`
 
@@ -123,7 +241,9 @@ html = "index.html"          # relative to config.toml
 
 [window]
 title, width, height, min_width, min_height, resizable, maximized, devtools,
-x, y, center, frame, transparent, always_on_top, fullscreen, show, skip_taskbar
+x, y, center, frame, transparent, always_on_top, fullscreen, show, skip_taskbar,
+max_width, max_height, parent, modal, minimizable, maximizable, closable,
+focusable, icon, persist_state, shadow, title_bar_style, page
 
 [server]
 enabled = false              # legacy TCP server

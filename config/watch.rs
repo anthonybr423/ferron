@@ -8,7 +8,8 @@ use std::{
 };
 
 const WATCHED: &[&str] = &[
-    "html", "htm", "css", "js", "mjs", "json", "svg", "png", "jpg", "jpeg", "gif", "webp", "woff2",
+    "html", "htm", "css", "js", "mjs", "ts", "tsx", "json", "svg", "png", "jpg", "jpeg", "gif",
+    "webp", "woff2",
 ];
 const IGNORED_DIRS: &[&str] = &["target", "node_modules", ".git", "config", "dist"];
 const MAX_DEPTH: usize = 8;
@@ -30,10 +31,14 @@ fn walk(dir: &Path, depth: usize, files: &mut Snapshot) {
     if depth > MAX_DEPTH {
         return;
     }
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
-        let Ok(kind) = entry.file_type() else { continue };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         if kind.is_dir() {
             let name = entry.file_name();
             if !IGNORED_DIRS.iter().any(|ignored| name == *ignored) {
@@ -56,7 +61,11 @@ fn walk(dir: &Path, depth: usize, files: &mut Snapshot) {
 
 /// Polls `root` and calls `on_change` whenever a watched file changes.
 /// Stops when `on_change` returns false.
-pub(crate) fn watch(root: PathBuf, interval: Duration, on_change: impl Fn() -> bool + Send + 'static) {
+pub(crate) fn watch(
+    root: PathBuf,
+    interval: Duration,
+    on_change: impl Fn() -> bool + Send + 'static,
+) {
     std::thread::spawn(move || {
         let mut previous = snapshot(&root);
         loop {
@@ -85,6 +94,11 @@ mod tests {
         fs::write(dir.path().join("target").join("x.js"), "a").unwrap();
         let first = snapshot(dir.path());
         assert_eq!(first.len(), 1);
+
+        for name in ["App.tsx", "util.ts"] {
+            fs::write(dir.path().join(name), "a").unwrap();
+        }
+        assert_eq!(snapshot(dir.path()).len(), 3);
 
         fs::write(dir.path().join("style.css"), "a").unwrap();
         assert_ne!(first, snapshot(dir.path()));

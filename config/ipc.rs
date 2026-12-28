@@ -20,6 +20,13 @@ where
     }
 }
 
+/// Whether the application registered its own handler for `method`.
+pub(crate) fn is_registered(method: &str) -> bool {
+    HANDLERS
+        .read()
+        .is_ok_and(|handlers| handlers.contains_key(method))
+}
+
 /// Runs a registered handler. Returns `None` when `method` is not registered.
 pub(crate) fn dispatch(request: &IpcRequest) -> Option<IpcResponse> {
     let handler = HANDLERS.read().ok()?.get(&request.method)?.clone();
@@ -36,10 +43,44 @@ pub(crate) enum UiEvent {
         window: tao::window::WindowId,
         request: IpcRequest,
     },
+    /// A native menu item was activated. Only the runtime creates this, so the
+    /// renderer cannot forge it through IPC.
+    Menu {
+        id: String,
+    },
+    /// The tray icon was clicked. Only the runtime creates this.
+    Tray {
+        event: &'static str,
+    },
     Emit {
         event: String,
         payload: Value,
     },
+    EmitTo {
+        window: u32,
+        event: String,
+        payload: Value,
+    },
+    SetBounds {
+        window: u32,
+        bounds: crate::windows::Bounds,
+    },
+    Web {
+        window: u32,
+        command: crate::web::WebCommand,
+    },
+    /// Something a page did. Only the runtime creates this.
+    Page {
+        window: tao::window::WindowId,
+        event: crate::web::WebEvent,
+    },
+    /// A webview started loading a page.
+    PageLoading {
+        window: tao::window::WindowId,
+    },
+    /// Windows only: the foreground window of the desktop changed.
+    #[cfg(windows)]
+    ForegroundChanged,
     /// Dev only: an app file changed, reload every webview.
     Reload,
     Quit,
