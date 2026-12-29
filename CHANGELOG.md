@@ -2,6 +2,9 @@
 
 One entry per version published in `package.json`.
 
+## 0.4.1 - 2026-12-29
+- Published to npm by GitHub Actions (Trusted Publishing). No runtime changes.
+
 ## 0.4.0 - 2026-12-28
 
 ### Added
