@@ -2,6 +2,13 @@
 
 One entry per version published in `package.json`.
 
+## 0.4.2 - 2026-12-29
+
+### Changed
+- New starter identity; the counter button talks to Rust over IPC.
+- `ferron init` adds `icon.ico` to the project.
+- Smaller starter `main.rs` and `config.toml`: fewer IPC methods are allowed by default.
+
 ## 0.4.1 - 2026-12-29
 - Published to npm by GitHub Actions (Trusted Publishing). No runtime changes.
 
