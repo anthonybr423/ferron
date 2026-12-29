@@ -2,6 +2,15 @@
 
 One entry per version published in `package.json`.
 
+## 0.4.5 - 2026-12-29
+
+### Changed
+- The first build is much faster: lighter clipboard and HTTPS dependencies, no debug info for dependencies.
+- The updater uses `ring` for TLS, which has no post-quantum key exchange; updates are still signature checked.
+
+### Fixed
+- `ferron test` failed in newly created projects.
+
 ## 0.4.4 - 2026-12-29
 
 ### Added
