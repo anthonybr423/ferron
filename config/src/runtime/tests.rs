@@ -119,7 +119,12 @@ fn open_parent_is_limited_to_the_caller() {
 
 #[test]
 fn typed_window_options_exist_in_the_config() {
-    let types = include_str!("../../../template/ferron.d.ts").replace('\r', "");
+    // Only the Ferron repository has this file; a created project skips the check.
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../template/ferron.d.ts");
+    let Ok(types) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let types = types.replace('\r', "");
     let body = types
         .split_once("interface FerronWindowOptions {\n")
         .and_then(|(_, rest)| rest.split_once("\n}"))

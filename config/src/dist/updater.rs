@@ -332,7 +332,16 @@ fn private_folder(parent: &Path) -> std::io::Result<PathBuf> {
 fn fetch(url: &str, limit: u64) -> Result<Vec<u8>, UpdateError> {
     require_https(url)?;
     let download = |error: ureq::Error| UpdateError::Download(hide_urls(&error.to_string()));
+    // rustls deprecates `ring` for lacking post-quantum key exchange. It is kept for
+    // build time; the downloaded files are still checked against the update signature.
+    #[allow(deprecated)]
+    let tls = ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .build();
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(tls)
         // Also applies to every redirect.
         .https_only(true)
         .timeout_connect(Some(Duration::from_secs(30)))
