@@ -182,6 +182,8 @@ async function init() {
   } else {
     copyTemplateFile('index.html');
   }
+  // The starter page shows it, and a root icon.ico is also the icon of the packaged app.
+  writeIfMissing('icon.ico', fs.readFileSync(path.join(runtime, 'icon.ico')));
   copyTemplateFile('ferron.d.ts');
   copyTemplateFile('jsconfig.json');
   const noConfig = process.argv.includes('--no-config');
@@ -196,6 +198,8 @@ async function init() {
   if (!noConfig) {
     let toml = fs.readFileSync(path.join(framework, 'template', 'config.toml'), 'utf8');
     if (template && template !== 'vanilla') {
+      // The framework starter pages call app.greet.
+      toml = toml.replace('"app.info", ', '"app.info", "app.greet", ');
       toml = `${toml.trimEnd()}\n# Allows the ES modules imported from esm.sh by this template.\ncsp = ${JSON.stringify(CDN_CSP)}\n`;
     }
     writeIfMissing('config.toml', toml);
