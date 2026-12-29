@@ -2,6 +2,11 @@
 
 One entry per version published in `package.json`.
 
+## 0.4.3 - 2026-12-29
+
+### Fixed
+- Updated application icon.
+
 ## 0.4.2 - 2026-12-29
 
 ### Changed
