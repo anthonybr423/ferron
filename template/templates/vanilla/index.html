@@ -3,20 +3,76 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>App</title>
-  <style>body { font-family: system-ui, sans-serif; margin: 2rem; }</style>
+  <title>Ferron App</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; }
+    body {
+      min-height: 100vh;
+      display: grid;
+      grid-template-rows: 1fr auto;
+      background: #000;
+      color: #fff;
+      font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+      color-scheme: dark;
+    }
+    main { display: grid; justify-items: center; align-content: center; text-align: center; padding: 40px 24px; }
+    .logo { width: 112px; height: 112px; filter: drop-shadow(0 0 48px #ffffff30); }
+    h1 { margin-top: 24px; font-size: 56px; line-height: 1.05; letter-spacing: -0.045em; font-weight: 600; }
+    h1 span { color: #6b6b6b; }
+    p { margin-top: 16px; color: #a1a1a1; font-size: 15px; }
+    button { margin-top: 32px; min-width: 148px; padding: 12px 20px; border: 0; border-radius: 10px; background: #fff; color: #000; font-family: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+    button:hover { background: #ccc; }
+    button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+    code { font: 13px 'Cascadia Code', Consolas, monospace; color: #fff; background: #0d0d0d; border: 1px solid #262626; border-radius: 6px; padding: 2px 7px; }
+    output { margin-top: 16px; min-height: 18px; color: #6b6b6b; font: 12px 'Cascadia Code', Consolas, monospace; }
+    footer {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px 32px;
+      padding: 18px 24px;
+      border-top: 1px solid #1f1f1f;
+      color: #666;
+      font-size: 12px;
+      user-select: text;
+    }
+  </style>
 </head>
 <body>
   <main>
-    <h1>Ferron</h1>
-    <button id="greet">Call Rust</button>
-    <p id="out"></p>
+    <img class="logo" src="icon.ico" alt="Ferron logo">
+    <h1>Write Rust.<br><span>Ship a window.</span></h1>
+    <p>The button asks Rust to count. Edit <code>main.rs</code> or <code>index.html</code>.</p>
+    <button type="button" id="counter">Count is 0</button>
+    <output id="log" aria-live="polite">Waiting for Rust…</output>
   </main>
+  <footer>
+    <span id="info">Ferron</span>
+    <span>Docs: github.com/anthonybr423/ferron</span>
+  </footer>
   <script>
-    document.getElementById('greet').addEventListener('click', async () => {
-      const result = await window.ferron.invoke('app.greet', { name: 'Ferron' });
-      document.getElementById('out').textContent = result.message;
-    });
+    const button = document.getElementById('counter');
+    const log = document.getElementById('log');
+
+    // JS -> Rust: invoke() runs the handler registered in main.rs and resolves with its answer.
+    async function call(method) {
+      try {
+        const count = await window.ferron.invoke(method);
+        button.textContent = `Count is ${count}`;
+        log.textContent = `JS invoke('${method}') → Rust answered ${count}`;
+      } catch (error) {
+        log.textContent = window.ferron
+          ? `${method} failed: ${error.message}`
+          : 'Open this page with "ferron dev" to talk to Rust.';
+      }
+    }
+
+    button.addEventListener('click', () => call('counter.increment'));
+    call('counter.get'); // The count lives in Rust, so it survives a page reload.
+
+    window.ferron?.invoke('app.info').then((info) => {
+      document.getElementById('info').textContent = `${info.name} · ${info.runtime}`;
+    }).catch(() => {});
   </script>
 </body>
 </html>

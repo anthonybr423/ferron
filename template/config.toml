@@ -1,25 +1,9 @@
 name = "App"
 identifier = "dev.app"
-html = "index.html"
 
 [window]
 title = "App"
-width = 1100
-height = 720
-min_width = 760
-min_height = 520
-resizable = true
-maximized = false
-devtools = true
-
-[server]
-# Legacy TCP server. Disabled by default: files are served via ferron://app.
-enabled = false
-host = "127.0.0.1"
-# Set to 0 to automatically choose a free port.
-port = 3000
 
 [security]
-# IPC methods the renderer may call; others get "permission_denied".
-# A customized list must include "menu.context" if the app declares a context menu.
-allowed_methods = ["app.info", "app.greet", "window.minimize", "window.maximize", "window.restore", "window.isMaximized", "window.hide", "window.show", "window.focus", "window.setAlwaysOnTop", "window.setTitle", "window.setSize", "window.center", "window.open", "window.close"]
+# IPC methods the page may call; any other is refused.
+allowed_methods = ["app.info", "counter.get", "counter.increment"]
