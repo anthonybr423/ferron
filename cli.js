@@ -32,11 +32,19 @@ function cargo(args, extra = {}) {
   return run('cargo', args, env);
 }
 
+const useColor = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
+const paint = (code, text) => (useColor ? `\x1b[${code}m${text}\x1b[0m` : text);
+const bold = (text) => paint('1', text);
+const dim = (text) => paint('2', text);
+const green = (text) => paint('32', text);
+const cyan = (text) => paint('36', text);
+const created = (file) => console.log(`  ${green('✔')} ${file}`);
+
 function copyTemplateFile(file) {
   const destination = path.join(project, file);
   if (!fs.existsSync(destination)) {
     fs.copyFileSync(path.join(framework, 'template', file), destination);
-    console.log(`Created ${file}`);
+    created(file);
   }
 }
 
@@ -75,21 +83,45 @@ function templateName() {
   return name;
 }
 
-/** Arrow-key menu. Resolves to a template name, or null on Esc/Ctrl+C. */
+const TEMPLATE_STYLES = {
+  react: ['36', 'components with hooks'],
+  vanilla: ['33', 'plain HTML and JavaScript'],
+  vue: ['32', 'render functions'],
+  'react-ts': ['34', 'React with types'],
+  svelte: ['31', 'runes, compiled in the app'],
+};
+
+function banner() {
+  const { version } = require('./package.json');
+  console.log(`\n  ${bold('◉ Ferron')} ${dim(`v${version}`)}\n  ${dim('Write Rust. Ship a window.')}\n`);
+}
+
+/** Arrow-key menu (or 1-5). Resolves to a template name, or null on Esc/Ctrl+C. */
 function selectTemplate() {
   const { stdin, stdout } = process;
   let selected = 0;
-  let drawn = false;
+  let lines = 0;
 
-  const render = () => {
-    if (drawn) readline.moveCursor(stdout, 0, -(TEMPLATES.length + 1));
-    drawn = true;
+  const erase = () => {
+    if (lines) readline.moveCursor(stdout, 0, -lines);
     readline.clearScreenDown(stdout);
-    stdout.write('FrontEnd:\n');
-    TEMPLATES.forEach((name, index) => {
-      const label = TEMPLATE_LABELS[name];
-      stdout.write(index === selected ? `\x1b[36m> ${label}\x1b[0m\n` : `  ${label}\n`);
+  };
+  const render = () => {
+    erase();
+    const rows = TEMPLATES.map((name, index) => {
+      const [color, hint] = TEMPLATE_STYLES[name];
+      const label = TEMPLATE_LABELS[name].padEnd(20);
+      return index === selected
+        ? `  ${paint(color, '❯')} ${paint(`1;${color}`, label)}${dim(hint)}`
+        : `    ${dim(label)}`;
     });
+    const output = [
+      `${cyan('◆')} ${bold('Which front end?')}`,
+      ...rows,
+      dim('  ↑↓ move · 1-5 pick · enter confirm · esc cancel'),
+    ];
+    stdout.write(`${output.join('\n')}\n`);
+    lines = output.length;
   };
 
   return new Promise((resolve) => {
@@ -97,12 +129,19 @@ function selectTemplate() {
       stdin.removeListener('keypress', onKey);
       stdin.setRawMode(false);
       stdin.pause();
+      erase();
+      if (value) {
+        const color = TEMPLATE_STYLES[value][0];
+        stdout.write(`${green('✔')} ${bold('Front end:')} ${paint(color, TEMPLATE_LABELS[value])}\n\n`);
+      }
       stdout.write('\x1b[?25h');
       resolve(value);
     };
-    const onKey = (_text, key = {}) => {
+    const onKey = (text, key = {}) => {
       if (key.name === 'escape' || (key.ctrl && key.name === 'c')) return finish(null);
       if (key.name === 'return' || key.name === 'enter') return finish(TEMPLATES[selected]);
+      const number = Number(text);
+      if (number >= 1 && number <= TEMPLATES.length) return finish(TEMPLATES[number - 1]);
       if (key.name === 'up') selected = (selected + TEMPLATES.length - 1) % TEMPLATES.length;
       else if (key.name === 'down') selected = (selected + 1) % TEMPLATES.length;
       else return undefined;
@@ -122,7 +161,7 @@ function writeIfMissing(file, content) {
   const destination = path.join(project, file);
   if (fs.existsSync(destination)) return false;
   fs.writeFileSync(destination, content);
-  console.log(`Created ${file}`);
+  created(file);
   return true;
 }
 
@@ -144,7 +183,9 @@ function defaultPackageName() {
 }
 
 async function init() {
+  const bare = process.argv.includes('--bare');
   let template = templateName();
+  if (bare && template) throw new Error('--bare copies only config/; it cannot be used with --template.');
   const runtime = path.join(framework, 'config');
   const destination = path.join(project, 'config');
   if (fs.existsSync(destination)) {
@@ -152,10 +193,11 @@ async function init() {
   }
 
   // Read first: an invalid package.json must not leave a half-created project.
-  const existingPackage = readPackageJson();
+  const existingPackage = bare ? null : readPackageJson();
 
   // Ask before creating anything, so cancelling leaves the folder untouched.
-  if (!template && process.stdin.isTTY && process.stdout.isTTY) {
+  if (!bare && !template && process.stdin.isTTY && process.stdout.isTTY) {
+    banner();
     template = await selectTemplate();
     if (!template) {
       console.log('Cancelled. Nothing was created.');
@@ -167,6 +209,13 @@ async function init() {
     recursive: true,
     filter: (source) => !path.relative(runtime, source).startsWith(`target${path.sep}`),
   });
+  created(`config/ ${dim('(Rust runtime)')}`);
+  if (bare) {
+    if (!fs.existsSync(path.join(project, 'main.rs'))) {
+      console.log('\nAdd a main.rs with fn main() next to config/: the app does not build without it.');
+    }
+    return 0;
+  }
   copyTemplateFile('main.rs');
   const warnings = [];
   const usesCdn = Boolean(template) && template !== 'vanilla';
@@ -198,8 +247,6 @@ async function init() {
   if (!noConfig) {
     let toml = fs.readFileSync(path.join(framework, 'template', 'config.toml'), 'utf8');
     if (template && template !== 'vanilla') {
-      // The framework starter pages call app.greet.
-      toml = toml.replace('"app.info", ', '"app.info", "app.greet", ');
       toml = `${toml.trimEnd()}\n# Allows the ES modules imported from esm.sh by this template.\ncsp = ${JSON.stringify(CDN_CSP)}\n`;
     }
     writeIfMissing('config.toml', toml);
@@ -214,11 +261,14 @@ async function init() {
     test: 'ferron test',
   };
   fs.writeFileSync(path.join(project, 'package.json'), `${JSON.stringify(packageJson, null, 2)}\n`);
-  if (!existingPackage) console.log('Created package.json');
+  if (!existingPackage) created('package.json');
 
-  console.log('\nFerron project created.');
-  console.log('Run npm run dev to start the application.');
-  console.log('Run npm run build to create the app and installer/package.');
+  const installed = ['dependencies', 'devDependencies']
+    .some((field) => packageJson[field]?.['@anthonydev/ferron']);
+  console.log(`\n${green('✔')} ${bold('Ferron project created.')} Next:\n`);
+  if (!installed) console.log(`  ${cyan('npm install -D @anthonydev/ferron')}`);
+  console.log(`  ${cyan('npm run dev')}     ${dim('start the app (the first build takes a while)')}`);
+  console.log(`  ${cyan('npm run build')}   ${dim('create the installer')}`);
   for (const warning of warnings) console.warn(`\nWarning: ${warning}`);
   return 0;
 }
@@ -311,6 +361,7 @@ Options for init:
                              Without it, a FrontEnd menu is shown (arrows, Enter,
                              Esc cancels); without a terminal, an empty page
   --no-config                Do not create config.toml
+  --bare                     Copy only the config/ folder (Rust runtime)
 
 Notes:
   dev reloads the window when HTML/CSS/JS files change (debug builds only).

@@ -403,6 +403,7 @@ Node.js is used only by the development CLI. **Your packaged application runs wi
 | --- | --- |
 | `ferron init` | Create a starter project (FrontEnd menu in a terminal, empty page otherwise) |
 | `ferron init --no-config` | Scaffold without `config.toml` |
+| `ferron init --bare` | Copy only `config/`; you provide `main.rs` and the pages |
 | `ferron init --template <name>` | Start from `react`, `vanilla`, `vue`, `react-ts` or `svelte`, skipping the menu |
 | `ferron dev` | Compile and open your application, reloading it when HTML/CSS/JS files change |
 | `ferron build` | Build the portable app and the native package for your OS |
@@ -417,7 +418,7 @@ Node.js is used only by the development CLI. **Your packaged application runs wi
 
 ### Templates and TypeScript types
 
-`ferron init --template react|vanilla|vue|react-ts|svelte` writes a minimal `index.html`; `react-ts` also writes `App.tsx` and `tsconfig.json`. The framework templates import ES modules from `esm.sh` (network required) and add a matching `csp` to `config.toml`; the Svelte template compiles its component in the browser.
+`ferron init --template react|vanilla|vue|react-ts|svelte` writes a starter page whose counter talks to Rust over IPC, with the Ferron and framework logos; `react-ts` also writes `App.tsx` and `tsconfig.json`. The framework templates import ES modules from `esm.sh` (network required) and add a matching `csp` to `config.toml`; the Svelte template compiles its component in the browser.
 
 The `react-ts` template compiles `App.tsx` in the browser with Sucrase, which strips types without checking them. It has no bundler, so `App.tsx` cannot use relative imports. For React types in your editor, run `npm i -D @types/react@18 @types/react-dom@18`.
 
